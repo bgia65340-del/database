@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Tài liệu Developer — {{ pub.app_name }}{% endblock %}
+
+{% block content %}
+<!-- Clean scrollable Docs page (zero nested inner tabs; bottom dock handles navigation) -->
+<section class="section">
+  <div class="container">
+    <div class="section-head">
+      <span class="brand-badge">DEVELOPER DOCS</span>
+      <h1>Tài liệu tích hợp {{ pub.app_name }}</h1>
+      <p class="muted">Lướt nhanh từ khởi tạo, kết nối Python / JavaScript / PHP / Batch, sao lưu `/up` đến danh sách mã lỗi.</p>
+    </div>
+
+    <div class="grid grid-2 mb-2">
+      <div class="card">
+        <h3 class="card-title">1. Khởi tạo trong 4 bước</h3>
+        <ol style="padding-left:18px;display:grid;gap:6px;margin:0;">
+          <li>Tạo tài khoản tại <a href="/auth#register">/auth</a>.</li>
+          <li>Vào <strong>Dashboard → Bảo mật</strong>, lấy mã và gửi <code>/link MA_LIEN_KET</code> tới <code>@{{ pub.telegram_bot_username }}</code>.</li>
+          <li>Kích hoạt gói Free hoặc nạp VietQR để chọn gói phù hợp.</li>
+          <li>Tạo database và nhận URL: <code>{{ pub.database_api_base_url }}/v1/database/DB_ID</code>.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3 class="card-title">2. API Token &amp; Sao lưu /up</h3>
+        <ul style="padding-left:18px;display:grid;gap:6px;margin:0;">
+          <li>Luôn gửi token trong header <code>Authorization: Bearer db_live_...</code> (không đưa vào URL query string).</li>
+          <li>Studio hỗ trợ Import/Export <code>SQLite</code>, <code>SQL</code>, <code>JSON</code>, <code>CSV</code>.</li>
+          <li>Khôi phục trên Telegram: reply vào file backup cũ kèm lệnh <code>/up CODE_GOI</code>.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="grid grid-2 mb-2">
+      <div class="card">
+        <h3 class="card-title">Python</h3>
+        <pre class="code-box"><code>import os, httpx
+
+resp = httpx.post(
+    f"{os.environ['DATABASE_URL']}/execute",
+    headers={"Authorization": f"Bearer {os.environ['DATABASE_TOKEN']}"},
+    json={"sql": "SELECT id, name FROM customers WHERE status = ? LIMIT 50", "params": ["active"]},
+    timeout=10.0,
+)
+print(resp.json()["results"][0]["rows"])</code></pre>
+      </div>
+      <div class="card">
+        <h3 class="card-title">JavaScript / Node.js</h3>
+        <pre class="code-box"><code>const res = await fetch(`${process.env.DATABASE_URL}/execute`, {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.DATABASE_TOKEN}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    sql: "INSERT INTO messages (user_id, body) VALUES (?, ?)",
+    params: [101, "Xin chào DATARIN!"],
+  }),
+});</code></pre>
+      </div>
+      <div class="card">
+        <h3 class="card-title">PHP</h3>
+        <pre class="code-box"><code>&lt;?php
+$ch = curl_init(getenv('DATABASE_URL') . '/execute');
+curl_setopt_array($ch, [
+    CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_HTTPHEADER => [
+        'Authorization: Bearer ' . getenv('DATABASE_TOKEN'),
+        'Content-Type: application/json',
+    ],
+    CURLOPT_POSTFIELDS => json_encode(['sql' => 'SELECT * FROM users LIMIT 10']),
+]);
+$result = json_decode(curl_exec($ch), true);</code></pre>
+      </div>
+      <div class="card">
+        <h3 class="card-title">Batch Transaction (cURL)</h3>
+        <pre class="code-box"><code>curl -X POST "{{ pub.database_api_base_url }}/v1/database/db_example123/batch" \
+  -H "Authorization: Bearer db_live_YOUR_TOKEN_HERE" \
+  -H "Content-Type: application/json" \
+  -d '{"transactional":true,"statements":[
+    {"sql":"UPDATE accounts SET balance=balance-? WHERE id=?","params":[100,1]},
+    {"sql":"UPDATE accounts SET balance=balance+? WHERE id=?","params":[100,2]}
+  ]}'</code></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Mã lỗi API &amp; Tối ưu truy vấn</h3>
+      <p class="subtle mb-2">Tạo <code>CREATE INDEX</code> trên các cột hay dùng trong <code>WHERE</code> / <code>JOIN</code> và dùng <code>LIMIT</code> để giảm dòng đọc.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Mã lỗi</th><th>HTTP</th><th>Hướng xử lý</th></tr></thead>
+          <tbody>
+            <tr><td><code>INVALID_TOKEN</code> / <code>TOKEN_REVOKED</code></td><td>401</td><td>Kiểm tra lại API Token hoặc tạo token mới.</td></tr>
+            <tr><td><code>TOKEN_IN_QUERY_FORBIDDEN</code></td><td>400</td><td>Chuyển token sang header <code>Authorization: Bearer</code>.</td></tr>
+            <tr><td><code>ACCESS_DENIED</code> / <code>TOKEN_SCOPE_DENIED</code></td><td>403</td><td>Kiểm tra quyền đọc/ghi, phạm vi DB hoặc IP được phép.</td></tr>
+            <tr><td><code>RATE_LIMITED</code></td><td>429</td><td>Giảm tần suất gọi hoặc dùng backoff retry.</td></tr>
+            <tr><td><code>READ_QUOTA_EXCEEDED</code> / <code>WRITE_QUOTA_EXCEEDED</code></td><td>429</td><td>Mua thêm tài nguyên hoặc nâng cấp gói.</td></tr>
+            <tr><td><code>STORAGE_QUOTA_EXCEEDED</code></td><td>429</td><td>Xuất dữ liệu, xóa dữ liệu cũ hoặc mua thêm dung lượng.</td></tr>
+            <tr><td><code>SQL_BLOCKED</code> / <code>SQL_SYNTAX_ERROR</code></td><td>400/403</td><td>Kiểm tra cú pháp SQL và dùng câu lệnh được hỗ trợ.</td></tr>
+            <tr><td><code>DATABASE_UNAVAILABLE</code></td><td>503</td><td>Thử lại sau giây lát hoặc kiểm tra trang Trạng thái.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

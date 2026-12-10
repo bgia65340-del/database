@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" fill="none">
+  <defs>
+    <linearGradient id="hc-bg" x1="0" y1="0" x2="640" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#120f0d"/>
+      <stop offset="100%" stop-color="#070606"/>
+    </linearGradient>
+    <linearGradient id="hc-accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f0edea"/>
+      <stop offset="50%" stop-color="#b8b0a8"/>
+      <stop offset="100%" stop-color="#9e744e"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="340" rx="18" fill="url(#hc-bg)" stroke="#2b241f" stroke-width="1.5"/>
+  <g opacity="0.14" stroke="#7d6755" stroke-width="1">
+    <line x1="0" y1="85" x2="640" y2="85"/><line x1="0" y1="170" x2="640" y2="170"/><line x1="0" y1="255" x2="640" y2="255"/>
+    <line x1="160" y1="0" x2="160" y2="340"/><line x1="320" y1="0" x2="320" y2="340"/><line x1="480" y1="0" x2="480" y2="340"/>
+  </g>
+
+  <!-- Client apps -->
+  <rect x="28" y="48" width="138" height="56" rx="10" fill="#171311" stroke="#3a3029"/>
+  <text x="97" y="72" text-anchor="middle" fill="#fafafa" font-family="system-ui,sans-serif" font-size="12" font-weight="700">Website &amp; App</text>
+  <text x="97" y="90" text-anchor="middle" fill="#a8a099" font-family="monospace" font-size="10">Python / JS / PHP</text>
+
+  <rect x="28" y="142" width="138" height="56" rx="10" fill="#171311" stroke="#3a3029"/>
+  <text x="97" y="166" text-anchor="middle" fill="#fafafa" font-family="system-ui,sans-serif" font-size="12" font-weight="700">Telegram Bots</text>
+  <text x="97" y="184" text-anchor="middle" fill="#a8a099" font-family="monospace" font-size="10">HTTPS API &amp; SDK</text>
+
+  <rect x="28" y="236" width="138" height="56" rx="10" fill="#171311" stroke="#3a3029"/>
+  <text x="97" y="260" text-anchor="middle" fill="#fafafa" font-family="system-ui,sans-serif" font-size="12" font-weight="700">Mobile Services</text>
+  <text x="97" y="278" text-anchor="middle" fill="#a8a099" font-family="monospace" font-size="10">API Token Auth</text>
+
+  <!-- Connectors -->
+  <path d="M166 76 C205 76, 205 154, 236 154" stroke="#8f7256" stroke-width="2" stroke-dasharray="4 4"/>
+  <path d="M166 170 L236 170" stroke="#d4cfc9" stroke-width="2.2"/>
+  <path d="M166 264 C205 264, 205 186, 236 186" stroke="#8f7256" stroke-width="2" stroke-dasharray="4 4"/>
+
+  <!-- Central DATARIN Cloud Hub (User-facing only, no internal security blueprint) -->
+  <rect x="236" y="88" width="176" height="164" rx="14" fill="#16120f" stroke="url(#hc-accent)" stroke-width="2.2"/>
+  <text x="324" y="120" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="13" font-weight="800" letter-spacing="0.8">DATARIN CLOUD</text>
+  <rect x="254" y="138" width="140" height="26" rx="7" fill="#0d0b0a" stroke="#3b312a"/>
+  <text x="324" y="155" text-anchor="middle" fill="#e2ddd8" font-family="system-ui,sans-serif" font-size="10.5">Managed API Endpoint</text>
+  <rect x="254" y="172" width="140" height="26" rx="7" fill="#0d0b0a" stroke="#3b312a"/>
+  <text x="324" y="189" text-anchor="middle" fill="#e2ddd8" font-family="system-ui,sans-serif" font-size="10.5">Access &amp; Quota Control</text>
+  <text x="324" y="226" text-anchor="middle" fill="#c49a6c" font-family="monospace" font-size="10">HTTPS Encrypted</text>
+
+  <!-- Output paths -->
+  <path d="M412 138 C444 138, 444 76, 474 76" stroke="#b0845a" stroke-width="2"/>
+  <path d="M412 170 L474 170" stroke="#c8c3bd" stroke-width="2"/>
+  <path d="M412 202 C444 202, 444 264, 474 264" stroke="#b0845a" stroke-width="2"/>
+
+  <!-- Customer Databases -->
+  <g>
+    <rect x="474" y="44" width="138" height="64" rx="10" fill="#171311" stroke="#8a6b4e"/>
+    <ellipse cx="496" cy="69" rx="9.5" ry="3.8" fill="#c49a6c" fill-opacity="0.22" stroke="#e5e2df" stroke-width="1.5"/>
+    <path d="M486.5 69v13c0 2.1 4.3 3.8 9.5 3.8s9.5-1.7 9.5-3.8V69" stroke="#b5ada6" stroke-width="1.5"/>
+    <text x="554" y="73" text-anchor="middle" fill="#fafafa" font-family="monospace" font-size="11" font-weight="700">project_prod</text>
+    <text x="554" y="90" text-anchor="middle" fill="#c49a6c" font-family="system-ui,sans-serif" font-size="10">Dedicated DB</text>
+  </g>
+  <g>
+    <rect x="474" y="138" width="138" height="64" rx="10" fill="#171311" stroke="#b5ada6"/>
+    <ellipse cx="496" cy="163" rx="9.5" ry="3.8" fill="#c8c3bd" fill-opacity="0.2" stroke="#ffffff" stroke-width="1.5"/>
+    <path d="M486.5 163v13c0 2.1 4.3 3.8 9.5 3.8s9.5-1.7 9.5-3.8V163" stroke="#c8c3bd" stroke-width="1.5"/>
+    <text x="554" y="167" text-anchor="middle" fill="#fafafa" font-family="monospace" font-size="11" font-weight="700">bot_store</text>
+    <text x="554" y="184" text-anchor="middle" fill="#d4cfc9" font-family="system-ui,sans-serif" font-size="10">Instant Scale</text>
+  </g>
+  <g>
+    <rect x="474" y="232" width="138" height="64" rx="10" fill="#171311" stroke="#8a6b4e"/>
+    <ellipse cx="496" cy="257" rx="9.5" ry="3.8" fill="#c49a6c" fill-opacity="0.22" stroke="#e5e2df" stroke-width="1.5"/>
+    <path d="M486.5 257v13c0 2.1 4.3 3.8 9.5 3.8s9.5-1.7 9.5-3.8V257" stroke="#b5ada6" stroke-width="1.5"/>
+    <text x="554" y="261" text-anchor="middle" fill="#fafafa" font-family="monospace" font-size="11" font-weight="700">analytics_db</text>
+    <text x="554" y="278" text-anchor="middle" fill="#c49a6c" font-family="system-ui,sans-serif" font-size="10">Auto Backup</text>
+  </g>
+</svg>

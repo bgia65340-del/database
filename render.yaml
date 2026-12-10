@@ -1,0 +1,80 @@
+services:
+  - type: web
+    name: datarin-cloud-platform
+    runtime: python
+    plan: free
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: APP_ENV
+        value: production
+      - key: APP_NAME
+        value: DATARIN
+      - key: DEBUG
+        value: "false"
+      - key: FREE_PLAN_ENABLED
+        value: "true"
+      - key: FREE_PLAN_STORAGE_MB
+        value: "36"
+      - key: FREE_PLAN_DURATION_DAYS
+        value: "7"
+      - key: BACKUP_RETENTION_HOURS
+        value: "72"
+      - key: MAX_UPLOAD_MB
+        value: "2048"
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: DATABASE_API_BASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: MASTER_ENCRYPTION_KEY
+        sync: false
+      - key: TOKEN_HASH_SECRET
+        generateValue: true
+      - key: TURSO_AUTH_DB_URL
+        sync: false
+      - key: TURSO_AUTH_DB_TOKEN
+        sync: false
+      - key: TURSO_BILLING_DB_URL
+        sync: false
+      - key: TURSO_BILLING_DB_TOKEN
+        sync: false
+      - key: TURSO_SYSTEM_DB_URL
+        sync: false
+      - key: TURSO_SYSTEM_DB_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
+      - key: BANK_API_URL
+        sync: false
+      - key: BANK_API_TOKEN
+        sync: false
+      - key: BANK_ACCOUNT_NUMBER
+        sync: false
+      - key: BANK_ACCOUNT_NAME
+        sync: false
+      - key: BANK_ID
+        sync: false
+      - key: TURNSTILE_SITE_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: ORIGIN_AUTH_SECRET
+        generateValue: true
+      - key: SCHEDULER_SECRET
+        generateValue: true
+      - key: BACKUP_STORAGE_ENDPOINT
+        sync: false
+      - key: BACKUP_STORAGE_ACCESS_KEY
+        sync: false
+      - key: BACKUP_STORAGE_SECRET_KEY
+        sync: false
+      - key: BACKUP_STORAGE_BUCKET
+        sync: false

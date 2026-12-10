@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Điều khoản &amp; Bảo mật — {{ pub.app_name }}{% endblock %}
+
+{% block content %}
+<section class="section">
+  <div class="container" style="max-width:860px;">
+    <div id="terms" class="card mb-2">
+      <h2 style="margin-top:0;">Điều khoản sử dụng dịch vụ</h2>
+      <ul style="display:grid;gap:8px;padding-left:18px;margin-bottom:0;">
+        <li>Mỗi khách hàng được cấp không gian cơ sở dữ liệu riêng biệt và chịu trách nhiệm về tính hợp pháp của dữ liệu lưu trữ.</li>
+        <li>Thay đổi bảng giá chỉ áp dụng cho chu kỳ mua hoặc gia hạn mới, không làm giảm quyền lợi gói đã thanh toán.</li>
+        <li>Dữ liệu không bao giờ bị tự động xóa do vượt hạn mức sử dụng trong kỳ.</li>
+        <li>Khi gói hết hạn, bản sao lưu được gửi qua Telegram và database gốc được lưu giữ tối thiểu 72 giờ trước khi thu hồi.</li>
+      </ul>
+    </div>
+
+    <div id="privacy" class="card">
+      <h2 style="margin-top:0;">Chính sách bảo mật dữ liệu</h2>
+      <ul style="display:grid;gap:8px;padding-left:18px;margin-bottom:0;">
+        <li>Mật khẩu, API Token và tệp sao lưu đều được mã hóa bảo vệ chuẩn công nghiệp; không lưu bản rõ.</li>
+        <li>Nhân viên hỗ trợ không truy cập dữ liệu bảng bên trong database khách hàng.</li>
+        <li>Không chia sẻ dữ liệu khách hàng cho bên thứ ba ngoài phạm vi vận hành dịch vụ và tính năng sao lưu do khách hàng kích hoạt.</li>
+        <li>Khách hàng có quyền xuất toàn bộ dữ liệu hoặc yêu cầu xóa tài khoản bất cứ lúc nào.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+{% endblock %}

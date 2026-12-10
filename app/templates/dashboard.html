@@ -1,0 +1,318 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — {{ pub.app_name }}{% endblock %}
+{% block head %}
+  {% if pub.turnstile_site_key %}
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<section class="section" style="padding-top:24px;">
+  <div class="container">
+    <div class="flex-between mb-2">
+      <div>
+        <h1 style="margin:0;font-size:1.55rem;">Bảng điều khiển khách hàng</h1>
+        <div class="subtle">Múi giờ hiển thị: Việt Nam (UTC+7) · Dữ liệu lưu chuẩn UTC</div>
+      </div>
+      <div class="flex-row">
+        <button type="button" class="btn btn-primary" id="quick-upgrade-btn">Nâng cấp / Gia hạn</button>
+        <button type="button" class="btn" id="refresh-dashboard-btn">
+          <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-refresh"></use></svg>
+          <span>Làm mới</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="dash-alerts"></div>
+    <div id="dash-announcements"></div>
+
+    <!-- Top KPI Grid -->
+    <div class="grid grid-4 mb-2">
+      <div class="card">
+        <div class="subtle">Gói hiện tại &amp; Thời hạn</div>
+        <div id="kpi-plan" class="kpi-val text-accent">—</div>
+        <div id="kpi-expiry" class="subtle">Chưa kích hoạt gói</div>
+      </div>
+      <div class="card">
+        <div class="subtle">Số dư ví (VNĐ)</div>
+        <div id="kpi-balance" class="kpi-val">0đ</div>
+        <div class="subtle"><a href="#billing" data-jump-tab="billing">+ Nạp VietQR tự động</a></div>
+      </div>
+      <div class="card">
+        <div class="subtle">Tổng Database / Token</div>
+        <div id="kpi-dbs" class="kpi-val">0 / 0</div>
+        <div id="kpi-tokens" class="subtle">0 API Token hoạt động</div>
+      </div>
+      <div class="card">
+        <div class="subtle">Tổng API Requests (Chu kỳ)</div>
+        <div id="kpi-reqs" class="kpi-val">0</div>
+        <div id="kpi-returned" class="subtle">0 dòng trả về</div>
+      </div>
+    </div>
+
+    <!-- TAB 1: Overview & Activity Chart (Tabs live directly in the fixed bottom screen dock) -->
+    <div id="tab-overview" class="tab-panel active">
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 class="card-title">Tiến độ tài nguyên chu kỳ <span id="quota-synced" class="subtle"></span></h3>
+          <div id="quota-bars">Đang tải...</div>
+          <p class="subtle mt-1">
+            Màu cảnh báo: &lt;70% bạc/nâu đồng · ≥70% vàng · ≥85% cam · ≥95% đỏ · 100% khóa tài nguyên tương ứng (không xóa dữ liệu).
+          </p>
+        </div>
+        <div class="card">
+          <h3 class="card-title">Biểu đồ hoạt động 24 giờ gần nhất</h3>
+          <div id="activity-chart" style="min-height:190px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: Databases -->
+    <div id="tab-databases" class="tab-panel">
+      <div class="card mb-2">
+        <h3 class="card-title">Tạo Database mới (Cách ly vật lý)</h3>
+        <form id="create-db-form" class="flex-row">
+          <input id="new-db-name" type="text" placeholder="vd: shop_prod_db" required style="max-width:300px;" />
+          <button type="submit" class="btn btn-primary">+ Tạo Database</button>
+        </form>
+      </div>
+      <div class="card">
+        <h3 class="card-title">Danh sách Database của bạn</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tên / ID</th>
+                <th>Trạng thái</th>
+                <th>Branded URL</th>
+                <th>Dung lượng</th>
+                <th>Đọc / Ghi</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="db-list-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: API Tokens -->
+    <div id="tab-tokens" class="tab-panel">
+      <div class="card mb-2">
+        <h3 class="card-title">Tạo API Token (256-bit Entropy — chỉ hiển thị 1 lần)</h3>
+        <form id="create-token-form" class="grid grid-3">
+          <div class="field">
+            <label>Tên Token</label>
+            <input id="tok-name" type="text" required placeholder="Telegram Bot Prod" />
+          </div>
+          <div class="field">
+            <label>Quyền truy cập</label>
+            <select id="tok-perm">
+              <option value="READ_ONLY">READ_ONLY (Chỉ đọc)</option>
+              <option value="READ_WRITE">READ_WRITE (Đọc &amp; Ghi)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Thời hạn (ngày, để trống = không giới hạn)</label>
+            <input id="tok-days" type="number" min="1" max="365" placeholder="30" />
+          </div>
+          <div class="field">
+            <label>Giới hạn Database ID (phân cách dấu phẩy, trống = tất cả)</label>
+            <input id="tok-dbs" type="text" placeholder="db_xxxx,db_yyyy" />
+          </div>
+          <div class="field">
+            <label>Giới hạn IP / CIDR (phân cách dấu phẩy, trống = mọi IP)</label>
+            <input id="tok-ips" type="text" placeholder="203.0.113.10,10.0.0.0/24" />
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;">
+            <button type="submit" class="btn btn-primary" style="width:100%;">Tạo API Token</button>
+          </div>
+        </form>
+        <div id="new-token-reveal" class="alert alert-orange hidden mt-2">
+          <strong>
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-warn"></use></svg>
+            Sao chép API Token ngay bây giờ (không hiển thị lại lần thứ 2):
+          </strong>
+          <div class="flex-row mt-1">
+            <code id="new-token-value" style="word-break:break-all;font-size:0.92rem;"></code>
+            <button type="button" class="btn btn-sm" id="copy-new-token-btn">Sao chép</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">API Tokens hiện có</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Tên</th><th>Prefix</th><th>Quyền</th><th>Giới hạn DB / IP</th><th>Hết hạn</th><th>Trạng thái</th><th></th></tr>
+            </thead>
+            <tbody id="token-list-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: Billing, VietQR, Plans, Add-ons -->
+    <div id="tab-billing" class="tab-panel">
+      <div class="grid grid-2 mb-2">
+        <div class="card">
+          <h3 class="card-title">Nạp tiền tự động qua VietQR</h3>
+          <form id="topup-form" class="flex-row">
+            <input id="topup-amount" type="number" min="2000" step="1000" value="25000" required style="max-width:200px;" />
+            <button type="submit" class="btn btn-primary">Tạo mã VietQR</button>
+            <button type="button" class="btn" id="check-bank-btn">Kiểm tra giao dịch</button>
+          </form>
+          <div id="vietqr-box" class="mt-2 hidden"></div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Nhận gói Free (36 MB · 7 ngày)</h3>
+          <p class="subtle">Yêu cầu đã liên kết Telegram và xác thực Cloudflare Turnstile. Mỗi người chỉ nhận 1 lần.</p>
+          {% if pub.turnstile_site_key %}
+            <div class="cf-turnstile mb-2" data-sitekey="{{ pub.turnstile_site_key }}" data-callback="onFreeTurnstile"></div>
+          {% endif %}
+          <button type="button" class="btn btn-primary" id="claim-free-btn">Kích hoạt gói Free</button>
+        </div>
+      </div>
+
+      <div class="card mb-2">
+        <div class="flex-between mb-2">
+          <h3 class="card-title" style="margin:0;">Mua mới / Nâng cấp / Gia hạn gói</h3>
+          <div class="flex-row">
+            <input id="coupon-input" type="text" placeholder="Mã giảm giá (nếu có)" style="max-width:190px;" />
+            <select id="plan-action-select" style="max-width:160px;">
+              <option value="PURCHASE">Mua mới</option>
+              <option value="RENEW">Gia hạn gói hiện tại</option>
+              <option value="UPGRADE">Nâng cấp gói</option>
+            </select>
+          </div>
+        </div>
+        <div id="billing-plans-grid" class="grid grid-4"></div>
+      </div>
+
+      <div class="card mb-2">
+        <h3 class="card-title">Mua thêm tài nguyên (Add-ons)</h3>
+        <div id="billing-addons-grid" class="grid grid-4"></div>
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">Lịch sử giao dịch &amp; đơn hàng</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Thời gian (VN)</th><th>Loại</th><th>Số tiền</th><th>Số dư sau</th><th>Mô tả</th></tr></thead>
+            <tbody id="tx-history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: Backups & Restore -->
+    <div id="tab-backups" class="tab-panel">
+      <div class="card mb-2">
+        <h3 class="card-title">Mã khôi phục Telegram (<code>/up CODE_GOI</code>)</h3>
+        <p class="subtle">Mã khôi phục chỉ dùng một lần, có thời hạn 24 giờ và ràng buộc đúng tài khoản &amp; gói đang hoạt động. Reply trực tiếp vào file backup trên Telegram kèm lệnh <code>/up CODE_GOI</code>.</p>
+        <button type="button" class="btn btn-primary" id="gen-restore-code-btn">Tạo mã khôi phục /up mới</button>
+        <div id="restore-code-box" class="alert alert-info hidden mt-2"></div>
+      </div>
+      <div class="card">
+        <h3 class="card-title">Danh sách bản sao lưu mã hóa (AES-256-GCM)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Backup ID</th><th>Database</th><th>Loại</th><th>Trạng thái</th><th>Kích thước</th><th>SHA-256</th><th>Lưu giữ đến (VN)</th><th>Thao tác</th></tr></thead>
+            <tbody id="backup-list-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 6: Telegram & Security -->
+    <div id="tab-security" class="tab-panel">
+      <div class="grid grid-2 mb-2">
+        <div class="card">
+          <h3 class="card-title">Liên kết Telegram Bot (@{{ pub.telegram_bot_username }})</h3>
+          <div id="tg-status-text" class="mb-2"></div>
+          <button type="button" class="btn btn-primary" id="gen-tg-link-btn">Tạo mã liên kết /link</button>
+          <div id="tg-link-box" class="alert alert-info hidden mt-2"></div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Xác thực hai lớp (2FA TOTP)</h3>
+          <div id="totp-status-text" class="mb-2"></div>
+          <button type="button" class="btn" id="setup-2fa-btn">Thiết lập 2FA</button>
+          <div id="totp-setup-box" class="hidden mt-2">
+            <div class="subtle">Secret key (thêm vào Google Authenticator / Authy):</div>
+            <code id="totp-secret-val" class="mono"></code>
+            <div class="flex-row mt-1">
+              <input id="totp-confirm-code" type="text" placeholder="Nhập 6 số xác nhận" style="max-width:180px;" />
+              <button type="button" class="btn btn-primary btn-sm" id="confirm-2fa-btn">Bật 2FA</button>
+            </div>
+          </div>
+          <div id="totp-recovery-box" class="alert alert-orange hidden mt-2"></div>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 class="card-title">Đổi mật khẩu (Argon2id + Xoay phiên)</h3>
+          <form id="change-pw-form">
+            <div class="field"><label>Mật khẩu hiện tại</label><input id="cur-pw" type="password" required /></div>
+            <div class="field"><label>Mật khẩu mới</label><input id="new-pw" type="password" required /></div>
+            <button type="submit" class="btn btn-primary">Cập nhật mật khẩu</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Phiên đăng nhập &amp; Thiết bị</span>
+            <button type="button" class="btn btn-sm btn-danger" id="revoke-other-sessions-btn">Đăng xuất thiết bị khác</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Thiết bị</th><th>IP</th><th>Hoạt động cuối</th><th></th></tr></thead>
+              <tbody id="sessions-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block bottom_dock %}
+<button type="button" class="dock-btn active" data-tab="overview">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
+  <span>Tổng quan</span>
+</button>
+<button type="button" class="dock-btn" data-tab="databases">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-db"></use></svg>
+  <span>Databases</span>
+</button>
+<button type="button" class="dock-btn" data-tab="tokens">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-key"></use></svg>
+  <span>Tokens</span>
+</button>
+<button type="button" class="dock-btn" data-tab="billing">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg>
+  <span>Gói &amp; Ví</span>
+</button>
+<button type="button" class="dock-btn" data-tab="backups">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-shield"></use></svg>
+  <span>Backup</span>
+</button>
+<button type="button" class="dock-btn" data-tab="security">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-lock"></use></svg>
+  <span>Bảo mật</span>
+</button>
+{% if current_user and current_user.role in ('OWNER', 'ADMIN', 'SUPPORT') %}
+<a href="/admin" class="dock-btn">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-gear"></use></svg>
+  <span>Admin</span>
+</a>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/dashboard.js"></script>
+{% endblock %}

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="csrf-token" content="{{ csrf_token }}" />
+  <meta name="turnstile-site-key" content="{{ pub.turnstile_site_key }}" />
+  <meta name="db-api-base" content="{{ pub.database_api_base_url }}" />
+  <title>{% block title %}{{ pub.app_name }} — Database Cloud Platform{% endblock %}</title>
+  <link rel="icon" href="/static/svg/logo.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/css/app.css" />
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <!-- Branded DATARIN Page Open / Navigation Logo Loader -->
+  <div id="drn-page-loader" class="drn-page-loader" role="status" aria-live="polite" aria-label="Đang tải DATARIN">
+    <div class="drn-loader-core">
+      <div class="drn-loader-ring">
+        <img src="/static/svg/logo.svg" alt="DATARIN" class="drn-loader-logo" />
+      </div>
+      <div class="drn-loader-brand">{{ pub.app_name }}</div>
+    </div>
+  </div>
+
+  <!-- Slim Top Progress Bar & Floating Action Logo Loader -->
+  <div id="drn-top-bar" class="drn-top-bar" aria-hidden="true"></div>
+  <div id="drn-action-loader" class="drn-action-loader" role="status" aria-live="polite" aria-hidden="true">
+    <span class="drn-mini-ring">
+      <img src="/static/svg/logo.svg" alt="" width="18" height="18" />
+    </span>
+    <span id="drn-action-loader-text">Đang xử lý...</span>
+  </div>
+
+  <!-- Minimal Top Header (Brand + Preferences only; all primary buttons live in the fixed bottom screen dock) -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/">
+        <img src="/static/svg/logo.svg" alt="DATARIN" />
+        <span>{{ pub.app_name }}</span>
+        <span class="brand-badge">CLOUD V1.0</span>
+      </a>
+      <div class="nav-actions">
+        {% if current_user %}
+          <span class="badge">{{ current_user.username }}</span>
+          <button id="logout-btn" type="button" class="btn btn-sm btn-ghost" data-i18n="nav_logout">Thoát</button>
+        {% endif %}
+        <button id="lang-toggle-btn" type="button" class="btn btn-sm btn-ghost">EN</button>
+        <button id="theme-toggle-btn" type="button" class="btn btn-sm btn-ghost">
+          <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-sun"></use></svg>
+          <span>Light</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <div class="container flex-between">
+      <div class="flex-row">
+        <img src="/static/svg/logo.svg" alt="DATARIN" width="20" height="20" />
+        <strong>{{ pub.app_name }}</strong>
+        <span class="subtle">Database Cloud Platform V1.0 (UTC+7)</span>
+      </div>
+      <div class="flex-row">
+        <a href="/legal#terms" data-i18n="footer_terms">Điều khoản</a>
+        <a href="/legal#privacy" data-i18n="footer_privacy">Bảo mật</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Single Fixed Bottom-of-Screen Tab Dock (No nested inner tabs!) -->
+  <nav id="drn-bottom-dock" class="drn-bottom-dock" aria-label="Điều hướng chính">
+    <div class="drn-dock-inner">
+      {% block bottom_dock %}
+      <a href="/" class="dock-btn {{ 'active' if page == 'home' else '' }}">
+        <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
+        <span data-i18n="nav_home">Trang chủ</span>
+      </a>
+      <a href="/#pricing" class="dock-btn" data-dock-pricing>
+        <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-storage"></use></svg>
+        <span data-i18n="nav_pricing">Bảng giá</span>
+      </a>
+      <a href="/docs" class="dock-btn {{ 'active' if page == 'docs' else '' }}">
+        <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-read"></use></svg>
+        <span data-i18n="nav_docs">Tài liệu</span>
+      </a>
+      <a href="/status" class="dock-btn {{ 'active' if page == 'status' else '' }}">
+        <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-pulse"></use></svg>
+        <span data-i18n="nav_status">Trạng thái</span>
+      </a>
+      {% if current_user %}
+        <a href="/dashboard" class="dock-btn dock-btn-primary {{ 'active' if page in ('dashboard', 'studio') else '' }}">
+          <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-db"></use></svg>
+          <span data-i18n="nav_dashboard">Dashboard</span>
+        </a>
+        {% if current_user.role in ('OWNER', 'ADMIN', 'SUPPORT') %}
+          <a href="/admin" class="dock-btn {{ 'active' if page == 'admin' else '' }}">
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-gear"></use></svg>
+            <span data-i18n="nav_admin">Admin</span>
+          </a>
+        {% endif %}
+      {% else %}
+        <a href="/auth" class="dock-btn {{ 'active' if page == 'auth' else '' }}">
+          <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-lock"></use></svg>
+          <span data-i18n="nav_login">Đăng nhập</span>
+        </a>
+        <a href="/auth#register" class="dock-btn dock-btn-primary">
+          <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg>
+          <span data-i18n="nav_register">Bắt đầu</span>
+        </a>
+      {% endif %}
+      {% endblock %}
+    </div>
+  </nav>
+
+  <script src="/static/js/icons.js"></script>
+  <script src="/static/js/i18n.js"></script>
+  <script src="/static/js/api.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

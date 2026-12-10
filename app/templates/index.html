@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}{{ pub.app_name }} — Database Cloud Platform{% endblock %}
+
+{% block content %}
+<!-- Clean, scrollable Landing page (zero inner sub-tabs; bottom screen dock handles navigation) -->
+<section class="hero">
+  <div class="container hero-grid">
+    <div>
+      <span class="brand-badge">
+        <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
+        <span data-i18n="hero_eyebrow">DATABASE CLOUD PLATFORM V1.0</span>
+      </span>
+      <h1>
+        <span data-i18n="hero_title_1">Cơ sở dữ liệu đám mây </span>
+        <span class="text-accent" data-i18n="hero_title_2">nhanh gọn, riêng biệt cho ứng dụng của bạn</span>
+      </h1>
+      <p class="muted" data-i18n="hero_sub">
+        Khởi tạo database riêng trong vài giây, kết nối từ Website, Bot Telegram hay Mobile qua API đơn giản, thanh toán VietQR tự động và sao lưu an toàn qua Telegram.
+      </p>
+      <div class="flex-row mt-2">
+        <a href="{{ '/dashboard' if current_user else '/auth#register' }}" class="btn btn-primary" data-i18n="hero_cta_start">Khởi tạo Database ngay</a>
+        <a href="/docs" class="btn" data-i18n="hero_cta_docs">Xem tài liệu API</a>
+      </div>
+    </div>
+    <div>
+      <img src="/static/svg/hero-cloud.svg" alt="DATARIN Database Cloud" style="width:100%;height:auto;border-radius:16px;" />
+    </div>
+  </div>
+</section>
+
+<section id="pricing" class="section">
+  <div class="container">
+    <div class="section-head">
+      <h2 data-i18n="pricing_title">Bảng giá theo tài nguyên thực</h2>
+      <p class="muted" data-i18n="pricing_sub">Dung lượng, dòng đọc và dòng ghi dùng chung cho toàn bộ database thuộc gói.</p>
+    </div>
+    <div class="grid grid-5">
+      {% for plan in plans %}
+      <div class="card plan-card {{ 'popular' if plan.code == 'STANDARD' else '' }}">
+        <div>
+          <div class="flex-between">
+            <strong>{{ plan.name }}</strong>
+            {% if plan.code == 'STANDARD' %}<span class="brand-badge">Phổ biến</span>{% endif %}
+          </div>
+          <div class="kpi-val text-accent">{{ "{:,}".format(plan.price_vnd).replace(",", ".") }}đ</div>
+          <div class="subtle">/ {{ plan.duration_days }} ngày</div>
+          <hr style="border:none;border-top:1px solid var(--border);margin:12px 0;" />
+          <ul class="plan-specs">
+            <li><svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-storage"></use></svg><span>Dung lượng: <strong>{% if plan.storage_mb >= 1024 %}{{ (plan.storage_mb / 1024)|round(1) }} GB{% else %}{{ plan.storage_mb }} MB{% endif %}</strong></span></li>
+            <li><svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-read"></use></svg><span>Dòng đọc: <strong>{{ "{:,}".format(plan.rows_read_limit).replace(",", ".") }}</strong></span></li>
+            <li><svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-write"></use></svg><span>Dòng ghi: <strong>{{ "{:,}".format(plan.rows_written_limit).replace(",", ".") }}</strong></span></li>
+            <li><svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-db"></use></svg><span>Database: <strong>{{ plan.max_databases }}</strong></span></li>
+            <li><svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-key"></use></svg><span>API Token: <strong>{{ plan.max_tokens }}</strong></span></li>
+            <li><svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg><span>Tốc độ: <strong>{{ plan.rate_limit_rps }} req/s</strong></span></li>
+          </ul>
+        </div>
+        <a href="{{ '/dashboard#billing' if current_user else '/auth#register' }}" class="btn {{ 'btn-primary' if plan.code in ('FREE', 'STANDARD') else '' }}" style="width:100%;">
+          {{ 'Nhận gói Free' if plan.code == 'FREE' else 'Chọn gói ' ~ plan.name }}
+        </a>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="card mt-2">
+      <div class="flex-between mb-2">
+        <strong>Mua thêm tài nguyên linh hoạt</strong>
+        <span class="subtle">Giữ nguyên quyền lợi gói đã thanh toán</span>
+      </div>
+      <div class="grid grid-4">
+        {% for a in addons %}
+        <div style="border:1px solid var(--border);border-radius:10px;padding:11px;background:var(--bg-elev);">
+          <div style="font-weight:700;font-size:0.9rem;">{{ a.name_vi }}</div>
+          <div class="text-accent" style="font-weight:800;">{{ "{:,}".format(a.price_vnd).replace(",", ".") }}đ <span class="subtle" style="font-weight:500;">/ {{ a.duration_days }} ngày</span></div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container grid grid-2">
+    <div class="card">
+      <h3 class="card-title">Kết nối nhanh bằng API Token</h3>
+      <pre class="code-box"><code>DATABASE_URL={{ pub.database_api_base_url }}/v1/database/db_example123
+DATABASE_TOKEN=db_live_YOUR_API_TOKEN
+
+curl -X POST "$DATABASE_URL/execute" \
+  -H "Authorization: Bearer $DATABASE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT id, name FROM users LIMIT 10"}'</code></pre>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Sao lưu &amp; khôi phục Telegram</h3>
+      <img src="/static/svg/telegram-backup.svg" alt="Sao lưu Telegram DATARIN" style="width:100%;height:auto;border-radius:10px;" />
+      <p class="subtle mt-1">Nhắc hạn trước 3 ngày, 1 ngày, giữ DB gốc tối thiểu 72 giờ và khôi phục nhanh bằng cách reply file backup kèm <code>/up CODE_GOI</code>.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <h2 data-i18n="faq_title">Câu hỏi thường gặp</h2>
+    <div class="grid grid-2 mt-1">
+      <div class="card">
+        <strong>Dòng đọc và dòng trả về khác nhau thế nào?</strong>
+        <p class="muted mt-1">Dòng đọc là số dòng thực tế cơ sở dữ liệu cần quét để xử lý câu truy vấn. Tạo Index trên các cột lọc giúp giảm mạnh dòng đọc.</p>
+      </div>
+      <div class="card">
+        <strong>Vượt hạn mức có bị mất dữ liệu không?</strong>
+        <p class="muted mt-1">Không. Hệ thống chuyển sang chế độ bảo vệ an toàn, vẫn cho phép xuất dữ liệu hoặc dọn dẹp dữ liệu cũ.</p>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/landing.js"></script>
+{% endblock %}

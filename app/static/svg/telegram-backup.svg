@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 200" fill="none">
+  <rect width="560" height="200" rx="16" fill="#0d0b0a" stroke="#2c241e"/>
+  <text x="24" y="32" fill="#d4b08c" font-family="system-ui,sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.4">SAO LƯU MÃ HÓA &amp; KHÔI PHỤC QUA TELEGRAM</text>
+  <g font-family="system-ui,sans-serif" font-size="11" text-anchor="middle">
+    <rect x="24" y="56" width="114" height="104" rx="10" fill="#171311" stroke="#3c322b"/>
+    <text x="81" y="90" fill="#fafafa" font-weight="700">1. Tự động lưu</text>
+    <text x="81" y="112" fill="#a8a099" font-size="10">Tạo bản sao toàn vẹn</text>
+    <text x="81" y="130" fill="#c49a6c" font-size="10">Giữ DB gốc 72 giờ</text>
+
+    <rect x="160" y="56" width="114" height="104" rx="10" fill="#171311" stroke="#8f7256"/>
+    <text x="217" y="90" fill="#fafafa" font-weight="700">2. Mã hóa</text>
+    <text x="217" y="112" fill="#a8a099" font-size="10">Nén &amp; bảo vệ riêng</text>
+    <text x="217" y="130" fill="#d4cfc9" font-size="10">Kiểm chứng toàn vẹn</text>
+
+    <rect x="296" y="56" width="114" height="104" rx="10" fill="#171311" stroke="#8f7256"/>
+    <text x="353" y="90" fill="#fafafa" font-weight="700">3. Gửi Telegram</text>
+    <text x="353" y="112" fill="#a8a099" font-size="10">Nhận trực tiếp qua Bot</text>
+    <text x="353" y="130" fill="#c49a6c" font-size="10">Tải bảo mật mọi lúc</text>
+
+    <rect x="432" y="56" width="104" height="104" rx="10" fill="#1e1712" stroke="#e5e2df"/>
+    <text x="484" y="90" fill="#ffffff" font-weight="700">4. /up CODE</text>
+    <text x="484" y="112" fill="#d4cfc9" font-size="10">Reply vào file cũ</text>
+    <text x="484" y="130" fill="#d4b08c" font-size="10">Khôi phục nhanh</text>
+  </g>
+  <path d="M138 108h22M274 108h22M410 108h22" stroke="#c49a6c" stroke-width="2"/>
+</svg>

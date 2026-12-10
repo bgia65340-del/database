@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Trạng thái hệ thống — {{ pub.app_name }}{% endblock %}
+
+{% block content %}
+<section class="section">
+  <div class="container" style="max-width:860px;">
+    <div class="flex-between mb-2">
+      <div>
+        <h1 style="margin:0;font-size:clamp(1.35rem,2.6vw,1.8rem);">Trạng thái dịch vụ {{ pub.app_name }}</h1>
+        <div id="status-checked-at" class="subtle">Đang kiểm tra trực tiếp...</div>
+      </div>
+      <span id="status-overall-badge" class="badge">CHECKING</span>
+    </div>
+
+    <div id="status-components" class="grid mb-2"></div>
+
+    <div class="card">
+      <h3 class="card-title">Thông báo vận hành</h3>
+      <div id="status-announcements" class="subtle">Mọi dịch vụ đang hoạt động ổn định.</div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/status.js"></script>
+{% endblock %}

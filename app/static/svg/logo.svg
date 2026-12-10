@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="drn-metal" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="48%" stop-color="#c6c1bc"/>
+      <stop offset="100%" stop-color="#9e744e"/>
+    </linearGradient>
+    <linearGradient id="drn-bronze" x1="14" y1="14" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d4b08c"/>
+      <stop offset="100%" stop-color="#785436"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#090807" stroke="url(#drn-metal)" stroke-width="2.2"/>
+  <ellipse cx="32" cy="20" rx="16" ry="6" fill="url(#drn-bronze)" fill-opacity="0.22" stroke="#e4e0dc" stroke-width="2"/>
+  <path d="M16 20v12c0 3.3 7.2 6 16 6s16-2.7 16-6V20" stroke="#c8c2bc" stroke-width="2" stroke-linecap="round"/>
+  <path d="M16 32v12c0 3.3 7.2 6 16 6s16-2.7 16-6V32" stroke="#b0845a" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="43" cy="20" r="2.1" fill="#ffffff"/>
+  <circle cx="43" cy="32" r="2.1" fill="#c8c2bc"/>
+  <circle cx="43" cy="44" r="2.1" fill="#c49a6c"/>
+</svg>

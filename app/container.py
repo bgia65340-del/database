@@ -1,4 +1,4 @@
-"""Dependency injection container wiring all DATARIN services cleanly."""
+"""Dependency injection container wiring all DATARIN V1.1 (NO-R2) services cleanly."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from app.db.migrator import run_all_migrations
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
 from app.services.backup_engine import BackupEngine
-from app.services.backup_storage import BackupStorageBackend
 from app.services.billing_service import BillingService
 from app.services.database_service import DatabaseService
 from app.services.gateway_service import GatewayService
@@ -45,7 +44,6 @@ class AppContainer:
             per_user_limit=settings.max_concurrent_queries_per_user,
         )
 
-        # Populated on async start() once http_pool is active
         self.db: DatabaseManager
         self.audit: SecurityAuditService
         self.turnstile: TurnstileService
@@ -57,7 +55,6 @@ class AppContainer:
         self.databases: DatabaseService
         self.billing: BillingService
         self.telegram: TelegramService
-        self.backup_storage: BackupStorageBackend
         self.backup_engine: BackupEngine
         self.restore_engine: RestoreEngine
         self.tasks: TaskQueueService
@@ -88,12 +85,10 @@ class AppContainer:
         self.telegram = TelegramService(
             self.settings, self.db, self.http_pool, self.auth, self.billing, self.quota, self.databases
         )
-        self.backup_storage = BackupStorageBackend(self.settings, self.http_pool)
         self.backup_engine = BackupEngine(
             self.settings,
             self.db,
             self.cipher,
-            self.backup_storage,
             self.databases,
             self.gateway,
             self.telegram,
@@ -103,9 +98,9 @@ class AppContainer:
             self.settings,
             self.db,
             self.cipher,
-            self.backup_storage,
             self.databases,
             self.backup_engine,
+            self.telegram,
             self.quota,
             self.audit,
         )
@@ -116,7 +111,6 @@ class AppContainer:
             self.db, self.billing, self.turso_pool, self.tokens, self.tasks, self.audit
         )
 
-        # Wire Telegram notification & backup/restore callbacks
         self.auth.set_telegram_notifier(self.telegram.send_message)
         self.quota.set_telegram_notifier(self.telegram.send_message)
         self.billing.set_telegram_notifier(self.telegram.send_message)
@@ -141,6 +135,11 @@ class AppContainer:
         if hasattr(self, "quota"):
             try:
                 await self.quota.flush_all()
+            except Exception:
+                pass
+        if hasattr(self, "telegram"):
+            try:
+                self.telegram.close_mock_storage()
             except Exception:
                 pass
         await self.http_pool.close()

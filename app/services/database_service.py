@@ -646,11 +646,11 @@ class DatabaseService:
 
         try:
             if isinstance(client, LocalSQLiteClient) and client.db_path.exists():
-                # Consistent online SQLite backup API (handles WAL cleanly!)
+                # Consistent online SQLite backup API streaming 512 pages at a time (handles WAL & 2 GB cleanly!)
                 src_conn = sqlite3.connect(str(client.db_path))
                 dst_conn = sqlite3.connect(str(tmp_path))
                 try:
-                    src_conn.backup(dst_conn)
+                    src_conn.backup(dst_conn, pages=512)
                     chk = dst_conn.execute("PRAGMA integrity_check;").fetchone()
                     if not chk or chk[0] != "ok":
                         raise DatarinError(ErrorCode.BACKUP_FAILED, "Kiểm tra toàn vẹn SQLite thất bại.", 500)
@@ -659,12 +659,41 @@ class DatabaseService:
                     src_conn.close()
                 return tmp_path
 
-            # Remote Turso DB: reconstruct clean SQLite file from schema + paginated rows
-            sql_dump = await self.export_as_sql_text(user_id, db_id)
+            # Remote Turso DB: stream schema & paginated rows directly into temp SQLite (never builds huge SQL string in RAM)
+            schema_res = await client.execute(
+                """
+                SELECT type, name, sql FROM sqlite_master
+                WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name
+                """,
+                read_only=True,
+            )
             dst_conn = sqlite3.connect(str(tmp_path))
             try:
-                dst_conn.executescript(sql_dump)
+                tables: List[str] = []
+                for item in schema_res.to_dicts():
+                    dst_conn.execute(item["sql"])
+                    if item["type"] == "table":
+                        tables.append(item["name"])
                 dst_conn.commit()
+
+                for tname in tables:
+                    offset = 0
+                    page = 500
+                    while True:
+                        data_res = await client.execute(
+                            f'SELECT * FROM "{tname}" LIMIT ? OFFSET ?', [page, offset], read_only=True
+                        )
+                        if not data_res.rows:
+                            break
+                        col_list = ", ".join(f'"{c}"' for c in data_res.columns)
+                        ph = ", ".join("?" for _ in data_res.columns)
+                        dst_conn.executemany(f'INSERT INTO "{tname}" ({col_list}) VALUES ({ph})', data_res.rows)
+                        dst_conn.commit()
+                        if len(data_res.rows) < page:
+                            break
+                        offset += page
+
                 chk = dst_conn.execute("PRAGMA integrity_check;").fetchone()
                 if not chk or chk[0] != "ok":
                     raise DatarinError(ErrorCode.BACKUP_FAILED, "Kiểm tra toàn vẹn SQLite thất bại.", 500)
@@ -672,8 +701,8 @@ class DatabaseService:
                 dst_conn.close()
             return tmp_path
         except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
+            for suf in ("", "-wal", "-shm", "-journal"):
+                Path(f"{tmp_path}{suf}").unlink(missing_ok=True)
             raise
 
     async def export_as_json(self, user_id: str, db_id: str, table_name: Optional[str] = None) -> Dict[str, Any]:

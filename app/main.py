@@ -35,7 +35,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         await container.start()
         app.state.container = container
-        logger.info("DATARIN Database Cloud Platform V1.0 started (env=%s)", settings.app_env)
+        logger.info("DATARIN Database Cloud Platform V1.1 (NO-R2) started (env=%s)", settings.app_env)
         try:
             yield
         finally:
@@ -45,7 +45,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     # Disable internal OpenAPI/Swagger endpoints in production (Section XVI.7)
     app = FastAPI(
         title="DATARIN Database Cloud",
-        version="1.0.0",
+        version="1.1.0",
         docs_url=None if settings.is_production else "/api/internal-docs",
         redoc_url=None,
         openapi_url=None if settings.is_production else "/api/internal-openapi.json",

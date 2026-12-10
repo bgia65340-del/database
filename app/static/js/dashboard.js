@@ -376,11 +376,12 @@ document.addEventListener("DOMContentLoaded", () => {
             <td>${escapeHtml(b.db_name)}</td>
             <td>${escapeHtml(b.trigger_type)}</td>
             <td><span class="badge badge-${escapeHtml(b.status)}">${escapeHtml(b.status)}</span></td>
-            <td>${Math.round((b.plain_size_bytes || 0) / 1024)} KB</td>
+            <td>${b.total_parts || 1} phần · ${Math.round((b.plain_size_bytes || 0) / 1024)} KB</td>
             <td class="mono" style="font-size:0.75rem;">${escapeHtml((b.sha256_checksum || "").slice(0, 14))}…</td>
             <td>${escapeHtml(formatVnTime(b.retention_until))}</td>
             <td class="flex-row">
               <a class="btn btn-sm" href="/api/v1/databases/${encodeURIComponent(b.db_id)}/backups/${encodeURIComponent(b.id)}/download">Tải .drnbk</a>
+              <a class="btn btn-sm" href="/api/v1/databases/${encodeURIComponent(b.db_id)}/backups/${encodeURIComponent(b.id)}/manifest">Manifest</a>
               <button type="button" class="btn btn-sm btn-primary" data-restore-bkp="${escapeHtml(b.id)}">Khôi phục</button>
             </td>
           </tr>`

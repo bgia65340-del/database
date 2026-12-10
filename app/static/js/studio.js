@@ -411,9 +411,12 @@ document.addEventListener("DOMContentLoaded", () => {
             <td class="mono">${escapeHtml(b.id)}</td>
             <td>${escapeHtml(b.trigger_type)}</td>
             <td><span class="badge badge-${escapeHtml(b.status)}">${escapeHtml(b.status)}</span></td>
-            <td>${Math.round((b.plain_size_bytes || 0) / 1024)} KB</td>
+            <td>${b.total_parts || 1} phần (${Math.round((b.plain_size_bytes || 0) / 1024)} KB)</td>
             <td class="mono" style="font-size:0.76rem;">${escapeHtml((b.sha256_checksum || "").slice(0, 16))}…</td>
-            <td><a class="btn btn-sm" href="/api/v1/databases/${encodeURIComponent(dbId)}/backups/${encodeURIComponent(b.id)}/download">Tải .drnbk</a></td>
+            <td class="flex-row">
+              <a class="btn btn-sm" href="/api/v1/databases/${encodeURIComponent(dbId)}/backups/${encodeURIComponent(b.id)}/download">Tải .drnbk</a>
+              <a class="btn btn-sm" href="/api/v1/databases/${encodeURIComponent(dbId)}/backups/${encodeURIComponent(b.id)}/manifest">Manifest</a>
+            </td>
           </tr>`
             )
             .join("")

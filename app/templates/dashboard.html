@@ -209,17 +209,20 @@
 
     <!-- TAB 5: Backups & Restore -->
     <div id="tab-backups" class="tab-panel">
+      <div class="alert alert-yellow mb-2">
+        <strong>Lưu ý quan trọng về lưu trữ backup:</strong> Bản sao lưu mã hóa được chia thành các phần tối đa <strong>15 MB</strong> kèm 1 tệp <strong>Manifest</strong> gửi qua Telegram (không lưu lâu dài trên ổ đĩa máy chủ). Telegram <strong>không</strong> phải kho sao lưu có độ bền được đảm bảo — hãy tải thêm bản sao về thiết bị cá nhân để lưu giữ độc lập.
+      </div>
       <div class="card mb-2">
-        <h3 class="card-title">Mã khôi phục Telegram (<code>/up CODE_GOI</code>)</h3>
-        <p class="subtle">Mã khôi phục chỉ dùng một lần, có thời hạn 24 giờ và ràng buộc đúng tài khoản &amp; gói đang hoạt động. Reply trực tiếp vào file backup trên Telegram kèm lệnh <code>/up CODE_GOI</code>.</p>
+        <h3 class="card-title"><span>Mã khôi phục Telegram (<code>/up CODE_GOI</code>)</span></h3>
+        <p class="subtle">Mã khôi phục chỉ dùng một lần, có thời hạn 24 giờ và ràng buộc đúng tài khoản &amp; gói đang hoạt động. Chỉ cần <strong>reply trực tiếp vào tệp Manifest</strong> trên Telegram kèm lệnh <code>/up CODE_GOI</code> — hệ thống sẽ tự động tải toàn bộ các phần, ghép, giải mã và khôi phục (không cần gửi lại từng phần thủ công).</p>
         <button type="button" class="btn btn-primary" id="gen-restore-code-btn">Tạo mã khôi phục /up mới</button>
         <div id="restore-code-box" class="alert alert-info hidden mt-2"></div>
       </div>
       <div class="card">
-        <h3 class="card-title">Danh sách bản sao lưu mã hóa (AES-256-GCM)</h3>
+        <h3 class="card-title">Danh sách bản sao lưu mã hóa (Chia phần &le;15 MB + Manifest)</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Backup ID</th><th>Database</th><th>Loại</th><th>Trạng thái</th><th>Kích thước</th><th>SHA-256</th><th>Lưu giữ đến (VN)</th><th>Thao tác</th></tr></thead>
+            <thead><tr><th>Backup ID</th><th>Database</th><th>Loại</th><th>Trạng thái</th><th>Số phần / Dung lượng</th><th>SHA-256</th><th>Lưu giữ đến (VN)</th><th>Thao tác</th></tr></thead>
             <tbody id="backup-list-tbody"></tbody>
           </table>
         </div>

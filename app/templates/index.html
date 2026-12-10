@@ -94,7 +94,7 @@ curl -X POST "$DATABASE_URL/execute" \
     <div class="card">
       <h3 class="card-title">Sao lưu &amp; khôi phục Telegram</h3>
       <img src="/static/svg/telegram-backup.svg" alt="Sao lưu Telegram DATARIN" style="width:100%;height:auto;border-radius:10px;" />
-      <p class="subtle mt-1">Nhắc hạn trước 3 ngày, 1 ngày, giữ DB gốc tối thiểu 72 giờ và khôi phục nhanh bằng cách reply file backup kèm <code>/up CODE_GOI</code>.</p>
+      <p class="subtle mt-1">Tự động chia phần mã hóa AES-256-GCM (&le; 15 MB/phần) kèm tệp Manifest, nhắc hạn 3 ngày &amp; 1 ngày, giữ DB gốc tối thiểu 72 giờ và reply Manifest với <code>/up CODE_GOI</code> để khôi phục tự động. Hỗ trợ tải về thiết bị để lưu giữ độc lập.</p>
     </div>
   </div>
 </section>

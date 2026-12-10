@@ -1,8 +1,8 @@
 """Application configuration loaded strictly from environment variables.
 
-Never hardcode production secrets. Only explicitly allowlisted public fields
-(such as TURNSTILE_SITE_KEY, APP_NAME, PUBLIC_BASE_URL, DATABASE_API_BASE_URL)
-may ever be serialized to templates or frontend responses.
+DATARIN V1.1 (NO-R2): Zero Cloudflare R2 / S3 storage dependencies.
+Backups are encrypted via streaming AES-256-GCM, split into <= 15 MB parts,
+transported via Telegram Bot API with a signed Manifest file, and indexed in Turso 03.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ class Settings:
     bootstrap_owner_email: str
     bootstrap_owner_password: str
 
-    # Telegram
+    # Telegram (Webhook + Encrypted Chunked Backup Transport)
     telegram_bot_token: str
     telegram_webhook_secret: str
     telegram_bot_username: str
@@ -92,13 +92,12 @@ class Settings:
     # Scheduler
     scheduler_secret: str = ""
 
-    # Backup Storage (S3/R2 compatible)
-    backup_storage_endpoint: str = ""
-    backup_storage_access_key: str = ""
-    backup_storage_secret_key: str = ""
-    backup_storage_bucket: str = ""
-    backup_storage_region: str = "auto"
+    # Backup retention & Telegram chunk parameters (Zero R2 / S3)
     backup_retention_hours: int = 72
+    backup_chunk_size_bytes: int = 15 * 1024 * 1024  # Hard cap <= 15 MB per Telegram part
+    telegram_bot_api_upload_cap_bytes: int = 50 * 1024 * 1024    # Telegram Bot API sendDocument cap
+    telegram_bot_api_download_cap_bytes: int = 20 * 1024 * 1024  # Telegram Bot API getFile cap
+    telegram_chunk_pace_seconds: float = 0.0         # Optional inter-chunk pacing in prod (auto-handles 429)
 
     # Business config
     free_plan_enabled: bool = True
@@ -106,7 +105,7 @@ class Settings:
     free_plan_duration_days: int = 7
     max_upload_mb: int = 2048
 
-    # Local SQLite fallback directory (development / test only; never relied upon for Render prod)
+    # Local SQLite fallback directory (development / test only; NEVER used for persistent Render backup storage)
     local_dev_sqlite_dir: str = ""
 
     # Resource & safety limits tuned for Render Free (512MB RAM)
@@ -120,9 +119,13 @@ class Settings:
     max_concurrent_queries_per_user: int = 6        # Per-user concurrency cap
     http_pool_max_connections: int = 40
     http_pool_max_keepalive: int = 16
-    telegram_max_direct_upload_bytes: int = 42 * 1024 * 1024  # Safe margin below Telegram 50MB Bot API upload cap
-    telegram_max_direct_download_bytes: int = 18 * 1024 * 1024  # Safe margin below Telegram 20MB Bot API download cap
-    backup_chunk_size_bytes: int = 15 * 1024 * 1024  # 15 MB encrypted chunks when splitting for Telegram
+
+    def __post_init__(self) -> None:
+        max_part = 15 * 1024 * 1024
+        if self.backup_chunk_size_bytes <= 0 or self.backup_chunk_size_bytes > max_part:
+            object.__setattr__(self, "backup_chunk_size_bytes", max_part)
+        if self.backup_retention_hours < 72:
+            object.__setattr__(self, "backup_retention_hours", 72)
 
     @property
     def is_production(self) -> bool:
@@ -143,6 +146,7 @@ class Settings:
             "free_plan_storage_mb": self.free_plan_storage_mb,
             "free_plan_duration_days": self.free_plan_duration_days,
             "backup_retention_hours": self.backup_retention_hours,
+            "backup_max_part_mb": self.backup_chunk_size_bytes // (1024 * 1024),
             "max_upload_mb": self.max_upload_mb,
             "timezone": "Asia/Ho_Chi_Minh",
         }
@@ -163,8 +167,6 @@ class Settings:
             self.turnstile_secret_key,
             self.origin_auth_secret,
             self.scheduler_secret,
-            self.backup_storage_access_key,
-            self.backup_storage_secret_key,
             self.bootstrap_owner_password,
         ]
         return [v for v in candidates if v and len(v) >= 8 and not v.startswith("CHANGE_ME")]
@@ -174,7 +176,6 @@ def load_settings() -> Settings:
     app_env = os.getenv("APP_ENV", "development").strip().lower()
     debug = _bool_env("DEBUG", default=False)
     if app_env == "production":
-        # Enforce debug=False in production regardless of accidental misconfiguration
         debug = False
 
     def _secret_or_ephemeral(env_name: str) -> str:
@@ -182,10 +183,7 @@ def load_settings() -> Settings:
         if val:
             return val
         if app_env == "production":
-            # In production, keep empty so startup health/security validator warns loudly
-            # while never falling back to a predictable hardcoded secret.
             return ""
-        # Ephemeral random per-process dev/test fallback
         return secrets.token_urlsafe(32)
 
     public_base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
@@ -195,6 +193,10 @@ def load_settings() -> Settings:
     local_dir = os.getenv("LOCAL_DEV_SQLITE_DIR", "").strip()
     if not local_dir and app_env != "production":
         local_dir = str((Path.cwd() / "local_data").resolve())
+
+    # Clamp chunk size strictly <= 15 MB (safely below Telegram Bot API 20 MB getFile download limit)
+    raw_chunk_mb = _int_env("BACKUP_CHUNK_MAX_MB", 15)
+    safe_chunk_bytes = min(15, max(1, raw_chunk_mb)) * 1024 * 1024
 
     return Settings(
         python_version=os.getenv("PYTHON_VERSION", "3.11.9"),
@@ -230,12 +232,9 @@ def load_settings() -> Settings:
         trusted_proxy_enabled=_bool_env("TRUSTED_PROXY_ENABLED", default=True),
         cors_allowed_origins=list(dict.fromkeys(cors_origins)),
         scheduler_secret=os.getenv("SCHEDULER_SECRET", "").strip(),
-        backup_storage_endpoint=os.getenv("BACKUP_STORAGE_ENDPOINT", "").strip(),
-        backup_storage_access_key=os.getenv("BACKUP_STORAGE_ACCESS_KEY", "").strip(),
-        backup_storage_secret_key=os.getenv("BACKUP_STORAGE_SECRET_KEY", "").strip(),
-        backup_storage_bucket=os.getenv("BACKUP_STORAGE_BUCKET", "").strip(),
-        backup_storage_region=os.getenv("BACKUP_STORAGE_REGION", "auto").strip() or "auto",
         backup_retention_hours=max(72, _int_env("BACKUP_RETENTION_HOURS", 72)),
+        backup_chunk_size_bytes=safe_chunk_bytes,
+        telegram_chunk_pace_seconds=float(os.getenv("TELEGRAM_CHUNK_PACE_SECONDS", "0.35" if app_env == "production" else "0.0")),
         free_plan_enabled=_bool_env("FREE_PLAN_ENABLED", default=True),
         free_plan_storage_mb=_int_env("FREE_PLAN_STORAGE_MB", 36),
         free_plan_duration_days=_int_env("FREE_PLAN_DURATION_DAYS", 7),

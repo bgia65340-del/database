@@ -1,10 +1,20 @@
-"""Tests for Encrypted Backup (11-step Expiry + 72h Retention), Telegram 12 Commands,
-`/up CODE_GOI` Reply Restore, Tampering, Zip Bomb, Path Traversal, Spoofed File, and Large Chunking.
+"""Tests for DATARIN V1.1 (NO-R2) Telegram-Native Encrypted Chunked Backup & Manifest Auto-Restore.
+
+Covers:
+- 11-step Expiry Lifecycle + >= 72h Retention + Refusal to delete when download_verified=0
+- Multi-part <= 15 MB chunking + Turso 03 `backup_chunks` persistence + Signed JSON Manifest
+- Reply to Manifest with `/up CODE_GOI` auto-downloading & reassembling all parts (zero manual re-upload)
+- Independent user streaming download of `.drnbk` and `.manifest.json`
+- Telegram disconnect retry recovery (upload & download retries)
+- Tampering (ciphertext & manifest), Zip Bomb, Path Traversal, Cross-Tenant `/up`, One-time Code Reuse
+- Zero leftover temp files after completion
 """
 
 from __future__ import annotations
 
 import gzip
+import hashlib
+import json
 import os
 import struct
 import tempfile
@@ -19,8 +29,9 @@ from app.services.backup_storage import (
     STREAM_MAGIC,
     stream_decrypt_and_decompress,
     validate_safe_object_key,
+    verify_signed_manifest,
 )
-from tests.conftest import register_and_link_user
+from tests.conftest import make_auth_headers, register_and_link_user
 
 
 @pytest.mark.asyncio
@@ -30,24 +41,30 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
         client, email="bkp@example.com", username="bkp_user", tg_id="700001"
     )
 
-    # Activate Free, create DB, write data
-    await client.post(
+    # Activate Free, create DB, write verifiable data
+    r_free = await client.post(
         "/api/v1/billing/claim-free",
-        headers={"X-CSRF-Token": csrf},
-        cookies=cookies,
+        headers=make_auth_headers(cookies, csrf),
         json={"turnstile_token": "ok_1234567890"},
     )
-    db1 = (await client.post("/api/v1/databases", headers={"X-CSRF-Token": csrf}, cookies=cookies, json={"name": "vault_db"})).json()["database"]
+    assert r_free.status_code == 200, r_free.text
+
+    db1 = (
+        await client.post(
+            "/api/v1/databases",
+            headers=make_auth_headers(cookies, csrf),
+            json={"name": "vault_db"},
+        )
+    ).json()["database"]
+
     await client.post(
         f"/api/v1/databases/{db1['id']}/sql",
-        headers={"X-CSRF-Token": csrf},
-        cookies=cookies,
+        headers=make_auth_headers(cookies, csrf),
         json={"sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"},
     )
     await client.post(
         f"/api/v1/databases/{db1['id']}/sql",
-        headers={"X-CSRF-Token": csrf},
-        cookies=cookies,
+        headers=make_auth_headers(cookies, csrf),
         json={"sql": "INSERT INTO notes(body) VALUES (?)", "params": ["Critical Customer Record"]},
     )
 
@@ -59,7 +76,7 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
     )
     assert bad_wh.status_code == 403
 
-    # Test Telegram commands: /start, /help, /plans, /status, /usage, /balance, /db, /renew, /backup
+    # Test all required Telegram commands
     for cmd in ["/start", "/help", "/plans", "/status", "/usage", "/balance", "/db", "/renew", "/backup"]:
         r = await client.post(
             "/api/v1/telegram/webhook",
@@ -86,24 +103,76 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
     assert tdata["task_queue"]["completed"] >= 1
 
     # Verify DB is in GRACE_RETENTION (>=72h) and NOT deleted yet!
-    db_row = (await app.state.container.db.system_db.execute(
-        "SELECT * FROM customer_databases WHERE id = ?", [db1["id"]]
-    )).first_dict()
+    db_row = (
+        await app.state.container.db.system_db.execute(
+            "SELECT * FROM customer_databases WHERE id = ?", [db1["id"]]
+        )
+    ).first_dict()
     assert db_row["status"] == "GRACE_RETENTION"
     assert db_row["retention_until"] is not None
 
-    # Find verified backup & Telegram message_id
-    bkp_row = (await app.state.container.db.system_db.execute(
-        "SELECT * FROM backups WHERE db_id = ? AND trigger_type = 'EXPIRY_AUTO' LIMIT 1", [db1["id"]]
-    )).first_dict()
+    # Find verified backup, manifest metadata & Turso 03 backup_chunks
+    bkp_row = (
+        await app.state.container.db.system_db.execute(
+            "SELECT * FROM backups WHERE db_id = ? AND trigger_type = 'EXPIRY_AUTO' LIMIT 1", [db1["id"]]
+        )
+    ).first_dict()
     assert bkp_row["status"] == "VERIFIED_RESTORABLE"
+    assert bkp_row["storage_backend"] == "TELEGRAM_CHUNKED_MANIFEST"
+    assert bkp_row["download_verified"] == 1
     assert bkp_row["restore_verified"] == 1
-    assert bkp_row["telegram_message_id"] is not None
+    assert bkp_row["total_parts"] >= 1
+    assert bkp_row["manifest_message_id"] is not None
+    assert bkp_row["manifest_file_id"] is not None
+    assert bkp_row["manifest_sha256"] is not None
 
-    # Simulate 73 hours passing -> scheduler safely reclaims old DB
+    chunks = await app.state.container.backup_engine.get_backup_chunks(bkp_row["id"])
+    assert len(chunks) == bkp_row["total_parts"]
+    assert all(c["telegram_file_id"] and c["telegram_message_id"] and c["sha256"] for c in chunks)
+
+    # Test independent user streaming download of encrypted `.drnbk` & signed `.manifest.json`
+    dl_bkp = await client.get(
+        f"/api/v1/databases/{db1['id']}/backups/{bkp_row['id']}/download",
+        headers=make_auth_headers(cookies),
+    )
+    assert dl_bkp.status_code == 200
+    assert "attachment" in dl_bkp.headers.get("content-disposition", "")
+    assert hashlib.sha256(dl_bkp.content).hexdigest() == bkp_row["sha256_checksum"]
+
+    dl_man = await client.get(
+        f"/api/v1/databases/{db1['id']}/backups/{bkp_row['id']}/manifest",
+        headers=make_auth_headers(cookies),
+    )
+    assert dl_man.status_code == 200
+    assert "attachment" in dl_man.headers.get("content-disposition", "")
+    parsed_man = verify_signed_manifest(
+        dl_man.content,
+        signing_secret=settings.token_hash_secret,
+        expected_backup_id=bkp_row["id"],
+        expected_manifest_sha256=bkp_row["manifest_sha256"],
+    )
+    assert parsed_man["total_parts"] == len(chunks)
+
+    # SAFETY INVARIANT: Simulate 73h elapsed, but mark ALL backups for this DB as download_verified=0 -> MUST NOT DELETE!
     await app.state.container.db.system_db.execute(
         "UPDATE customer_databases SET retention_until = ? WHERE id = ?",
         [utc_after_iso(hours=-1), db1["id"]],
+    )
+    await app.state.container.db.system_db.execute(
+        "UPDATE backups SET download_verified = 0 WHERE db_id = ?",
+        [db1["id"]],
+    )
+    tick_refuse = await client.post(
+        "/api/v1/internal/scheduler/tick",
+        headers={"X-Datarin-Scheduler-Secret": settings.scheduler_secret},
+    )
+    assert tick_refuse.json()["retention_reclaim"]["reclaimed"] == 0
+    assert tick_refuse.json()["retention_reclaim"]["skipped"] >= 1
+
+    # Now restore download_verified=1 -> scheduler safely reclaims old DB after >= 72h
+    await app.state.container.db.system_db.execute(
+        "UPDATE backups SET download_verified = 1 WHERE id = ?",
+        [bkp_row["id"]],
     )
     tick2 = await client.post(
         "/api/v1/internal/scheduler/tick",
@@ -111,9 +180,11 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
     )
     assert tick2.json()["retention_reclaim"]["reclaimed"] == 1
 
-    # Now user tops up & buys BASIC plan -> receives one-time restore code -> restores old deleted DB via Telegram `/up CODE_GOI`!
+    # Top up & buy BASIC plan -> receive one-time restore code -> restore deleted DB via reply to Manifest `/up CODE_GOI`
     ord_r = await client.post(
-        "/api/v1/billing/topup", headers={"X-CSRF-Token": csrf}, cookies=cookies, json={"amount_vnd": 20000}
+        "/api/v1/billing/topup",
+        headers=make_auth_headers(cookies, csrf),
+        json={"amount_vnd": 20000},
     )
     await client.post(
         "/api/v1/billing/bank-webhook",
@@ -122,14 +193,13 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
     )
     buy_r = await client.post(
         "/api/v1/billing/plans/purchase",
-        headers={"X-CSRF-Token": csrf},
-        cookies=cookies,
+        headers=make_auth_headers(cookies, csrf),
         json={"plan_code": "BASIC"},
     )
     assert buy_r.status_code == 200
     restore_code = buy_r.json()["restore_code"]["code"]
 
-    # Another user (700099) tries `/up` replying to victim's backup -> BLOCKED!
+    # Another user (700099) tries `/up` replying to victim's Manifest -> BLOCKED!
     await register_and_link_user(
         client, email="thief@example.com", username="thief_tg", tg_id="700099", ip="198.51.100.99"
     )
@@ -141,13 +211,13 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
                 "chat": {"id": 700001},
                 "from": {"id": 700099},
                 "text": f"/up {restore_code}",
-                "reply_to_message": {"message_id": bkp_row["telegram_message_id"]},
+                "reply_to_message": {"message_id": bkp_row["manifest_message_id"]},
             }
         },
     )
     assert "không có quyền" in cross_up.json()["reply"].lower() or "thất bại" in cross_up.json()["reply"].lower()
 
-    # Legitimate owner replies to backup message with `/up CODE_GOI` -> RESTORED even though old DB was deleted!
+    # Legitimate owner replies to Manifest message with `/up CODE_GOI` -> RESTORED even though old DB was deleted!
     ok_up = await client.post(
         "/api/v1/telegram/webhook",
         headers={"X-Telegram-Bot-Api-Secret-Token": settings.telegram_webhook_secret},
@@ -156,23 +226,25 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
                 "chat": {"id": 700001},
                 "from": {"id": 700001},
                 "text": f"/up {restore_code}",
-                "reply_to_message": {"message_id": bkp_row["telegram_message_id"]},
+                "reply_to_message": {
+                    "message_id": bkp_row["manifest_message_id"],
+                    "document": {"file_id": bkp_row["manifest_file_id"]},
+                },
             }
         },
     )
     assert ok_up.status_code == 200
     assert "thành công" in ok_up.json()["reply"].lower()
 
-    # Verify restored DB actually contains "Critical Customer Record"!
-    client.cookies.clear()
+    # Verify restored DB actually contains "Critical Customer Record"
     dbs_now = (
-        await client.get("/api/v1/databases", headers={"Cookie": f"datarin_session={cookies['datarin_session']}"})
+        await client.get("/api/v1/databases", headers=make_auth_headers(cookies))
     ).json()["databases"]
     assert len(dbs_now) == 1
     restored_id = dbs_now[0]["id"]
     q = await client.post(
         f"/api/v1/databases/{restored_id}/sql",
-        headers={"X-CSRF-Token": csrf, "Cookie": f"datarin_session={cookies['datarin_session']}"},
+        headers=make_auth_headers(cookies, csrf),
         json={"sql": "SELECT body FROM notes"},
     )
     assert q.status_code == 200
@@ -187,7 +259,7 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
                 "chat": {"id": 700001},
                 "from": {"id": 700001},
                 "text": f"/up {restore_code}",
-                "reply_to_message": {"message_id": bkp_row["telegram_message_id"]},
+                "reply_to_message": {"message_id": bkp_row["manifest_message_id"]},
             }
         },
     )
@@ -203,8 +275,8 @@ async def test_expiry_backup_72h_retention_and_telegram_up_restore(app_env):
 
 
 @pytest.mark.asyncio
-async def test_backup_security_tampering_zip_bomb_path_traversal_and_large_chunking(app_env, tmp_path: Path):
-    app, client, _ = app_env
+async def test_backup_security_multipart_manifest_retry_and_temp_cleanup(app_env, tmp_path: Path):
+    app, client, settings = app_env
 
     # 1. Path traversal guard
     for bad_key in ["../etc/passwd", "a/../../secret", "/abs/path", "foo\\bar"]:
@@ -212,11 +284,11 @@ async def test_backup_security_tampering_zip_bomb_path_traversal_and_large_chunk
             validate_safe_object_key(bad_key)
         assert exc_info.value.code == "UNSAFE_ARCHIVE"
 
-    # 2. Zip bomb defense: craft a tiny gzip of 10 MB zeros encrypted cleanly, decompress with 1 MB cap -> ABORTED!
+    # 2. Zip bomb defense: craft tiny gzip of 10 MB zeros encrypted cleanly, decompress with 1 MB cap -> ABORTED!
     dek = os.urandom(32)
     aad = "backup:bomb_test:u1"
     raw_gz = gzip.compress(b"\x00" * (10 * 1024 * 1024), compresslevel=9)
-    assert len(raw_gz) < 25000  # >400x compression ratio!
+    assert len(raw_gz) < 25000
 
     bomb_enc = tmp_path / "bomb.drnbk"
     out_dec = tmp_path / "bomb.out"
@@ -238,41 +310,128 @@ async def test_backup_security_tampering_zip_bomb_path_traversal_and_large_chunk
     tampered_path.write_bytes(bytes(tampered))
 
     with pytest.raises(DatarinError) as t_exc:
-        stream_decrypt_and_decompress(
-            tampered_path, out_dec, dek, aad, expected_sha256="0" * 64
-        )
+        stream_decrypt_and_decompress(tampered_path, out_dec, dek, aad, expected_sha256="0" * 64)
     assert t_exc.value.code == "RESTORE_FAILED"
 
     with pytest.raises(DatarinError) as gcm_exc:
         stream_decrypt_and_decompress(tampered_path, out_dec, dek, aad, expected_sha256=None)
     assert gcm_exc.value.code == "RESTORE_FAILED"
 
-    # 4. Large backup chunked Telegram delivery test (force low threshold to test multi-part split)
+    # 4. Multi-part <= chunk_size splitting + Telegram transient disconnect retry + Manifest-reply auto-restore!
     user, csrf, cookies = await register_and_link_user(
         client, email="bigbkp@example.com", username="big_user", tg_id="700050", ip="198.51.100.55"
     )
-    await client.post(
-        "/api/v1/billing/claim-free", headers={"X-CSRF-Token": csrf, "X-Forwarded-For": "198.51.100.55"},
-        cookies=cookies, json={"turnstile_token": "ok_1234567890"}
+    # Buy STANDARD plan (allows 3 DBs so we can restore alongside original DB)
+    ord_r = await client.post(
+        "/api/v1/billing/topup",
+        headers=make_auth_headers(cookies, csrf),
+        json={"amount_vnd": 30000},
     )
-    db_big = (await client.post("/api/v1/databases", headers={"X-CSRF-Token": csrf}, cookies=cookies, json={"name": "big_db"})).json()["database"]
+    await client.post(
+        "/api/v1/billing/bank-webhook",
+        headers={"Authorization": f"Bearer {settings.bank_api_token}"},
+        json={"reference_code": ord_r.json()["order"]["reference_code"], "external_tx_id": "FT_STD_1", "amount_vnd": 30000},
+    )
+    buy_std = await client.post(
+        "/api/v1/billing/plans/purchase",
+        headers=make_auth_headers(cookies, csrf),
+        json={"plan_code": "STANDARD"},
+    )
+    assert buy_std.status_code == 200
+    restore_code = buy_std.json()["restore_code"]["code"]
+
+    db_big = (
+        await client.post(
+            "/api/v1/databases",
+            headers=make_auth_headers(cookies, csrf),
+            json={"name": "multipart_db"},
+        )
+    ).json()["database"]
+
     await client.post(
         f"/api/v1/databases/{db_big['id']}/sql",
-        headers={"X-CSRF-Token": csrf}, cookies=cookies,
+        headers=make_auth_headers(cookies, csrf),
         json={"sql": "CREATE TABLE blobdata (id INTEGER PRIMARY KEY, txt TEXT)"},
     )
-    # Insert incompressible random-looking hex rows so encrypted output exceeds test chunk threshold
-    batch_rows = [("INSERT INTO blobdata(txt) VALUES (?)", [os.urandom(200).hex()]) for _ in range(25)]
+    expected_rows = [os.urandom(350).hex() for _ in range(25)]
+    batch_rows = [("INSERT INTO blobdata(txt) VALUES (?)", [v]) for v in expected_rows]
     await app.state.container.gateway.execute_for_dashboard_user(
-        db_id=db_big["id"], user_id=user["id"], statements=batch_rows,
-        transactional=True, client_ip="127.0.0.1", request_id="r_big"
+        db_id=db_big["id"],
+        user_id=user["id"],
+        statements=batch_rows,
+        transactional=True,
+        client_ip="127.0.0.1",
+        request_id="r_big",
     )
-    # Temporarily lower chunking thresholds on settings object via monkeypatch-safe attribute override
-    object.__setattr__(app.state.container.settings, "telegram_max_direct_upload_bytes", 2048)
-    object.__setattr__(app.state.container.settings, "backup_chunk_size_bytes", 1500)
+
+    # Lower chunk limit to 2048 bytes to verify multi-part chunking + simulate transient Telegram failures!
+    object.__setattr__(app.state.container.settings, "backup_chunk_size_bytes", 2048)
+    app.state.container.telegram.mock_fail_next_uploads = 2
+    app.state.container.telegram.mock_fail_next_downloads = 2
+
+    tmp_dir = Path(tempfile.gettempdir())
+    before_tmp = {p.name for p in tmp_dir.glob("datarin_*") if not p.name.startswith("datarin_tg_mock_")}
 
     b_res = await app.state.container.backup_engine.create_backup(
         user_id=user["id"], db_id=db_big["id"], trigger_type="MANUAL", lock_for_expiry=False
     )
+    assert b_res["download_verified"] is True
     assert b_res["restore_verified"] is True
-    assert "TELEGRAM_CHUNKED" in b_res["storage_backend"]
+    assert b_res["storage_backend"] == "TELEGRAM_CHUNKED_MANIFEST"
+    assert b_res["total_parts"] >= 4
+    assert app.state.container.telegram.mock_fail_next_uploads == 0
+    assert app.state.container.telegram.mock_fail_next_downloads == 0
+
+    chunks = await app.state.container.backup_engine.get_backup_chunks(b_res["backup_id"])
+    assert len(chunks) == b_res["total_parts"]
+    assert [c["part_index"] for c in chunks] == list(range(1, b_res["total_parts"] + 1))
+    assert all(c["size_bytes"] <= 2048 for c in chunks)
+
+    # Verify manifest tampering is strictly caught
+    _, manifest_bytes = await app.state.container.backup_engine.download_manifest_for_user(
+        user["id"], db_big["id"], b_res["backup_id"]
+    )
+    bad_man = json.loads(manifest_bytes.decode("utf-8"))
+    bad_man["total_parts"] = 999
+    with pytest.raises(DatarinError) as man_exc:
+        verify_signed_manifest(
+            json.dumps(bad_man).encode("utf-8"),
+            signing_secret=settings.token_hash_secret,
+        )
+    assert man_exc.value.code == "RESTORE_FAILED"
+
+    # Simulate transient download failures during `/up` restore replying ONLY to Manifest (no manual part re-sending!)
+    app.state.container.telegram.mock_fail_next_downloads = 2
+    up_r = await client.post(
+        "/api/v1/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": settings.telegram_webhook_secret},
+        json={
+            "message": {
+                "chat": {"id": 700050},
+                "from": {"id": 700050},
+                "text": f"/up {restore_code}",
+                "reply_to_message": {
+                    "message_id": b_res["manifest_message_id"],
+                    "document": {"file_id": b_res["manifest_file_id"]},
+                },
+            }
+        },
+    )
+    assert up_r.status_code == 200
+    assert "thành công" in up_r.json()["reply"].lower()
+    assert str(b_res["total_parts"]) in up_r.json()["reply"]
+
+    # Verify all 30 random rows restored identically in the new DB!
+    dbs_after = (await client.get("/api/v1/databases", headers=make_auth_headers(cookies))).json()["databases"]
+    restored = [d for d in dbs_after if d["id"] != db_big["id"]][0]
+    q = await client.post(
+        f"/api/v1/databases/{restored['id']}/sql",
+        headers=make_auth_headers(cookies, csrf),
+        json={"sql": "SELECT txt FROM blobdata ORDER BY id ASC"},
+    )
+    assert q.status_code == 200
+    assert [r[0] for r in q.json()["results"][0]["rows"]] == expected_rows
+
+    # Verify ZERO leaked temp files on disk!
+    after_tmp = {p.name for p in tmp_dir.glob("datarin_*") if not p.name.startswith("datarin_tg_mock_")}
+    assert after_tmp - before_tmp == set()

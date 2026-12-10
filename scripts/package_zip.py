@@ -1,16 +1,15 @@
-"""Clean ZIP packager producing DATABASE-CLOUD-PRO-V1.0.zip (Section XXIII).
+"""Clean ZIP packager producing DATARIN-V1.1-NO-R2.zip (Zero R2/S3 dependencies).
 
 Excludes ephemeral/dev/cache/secret files (.env, __pycache__, .pytest_cache, local_data, *.db, *.sqlite).
 """
 
 from __future__ import annotations
 
-import os
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT_ZIP = ROOT.parent / "DATABASE-CLOUD-PRO-V1.0.zip"
+OUT_ZIP = ROOT.parent / "DATARIN-V1.1-NO-R2.zip"
 
 EXCLUDE_DIRS = {
     ".git",
@@ -40,7 +39,7 @@ def build_zip() -> None:
                 continue
             if path.name in EXCLUDE_FILES or path.suffix.lower() in EXCLUDE_SUFFIXES:
                 continue
-            arcname = f"DATABASE-CLOUD-PRO-V1.0/{rel.as_posix()}"
+            arcname = f"DATARIN-V1.1-NO-R2/{rel.as_posix()}"
             zf.write(path, arcname=arcname)
             count += 1
 

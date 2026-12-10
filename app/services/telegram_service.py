@@ -1,24 +1,29 @@
-"""Telegram Bot Service via Webhook (Section XI, XII, XIII).
+"""Telegram Bot Service via Webhook + Streaming <= 15 MB Encrypted Backup Transport (DATARIN V1.1 NO-R2).
 
 Supports all 12 required commands:
 /start, /link CODE, /status, /usage, /db, /backup, /up CODE, /renew, /plans, /balance, /help, /unlink
 
-Security guarantees:
-- Validates X-Telegram-Bot-Api-Secret-Token via constant-time comparison.
-- Uses Webhook (no continuous polling loop wasting Render Free resources).
-- NEVER transmits passwords, Turso tokens, encryption keys, or full API tokens.
+Real Telegram Bot API limits strictly enforced:
+- sendDocument upload limit: 50 MB (chunks are strictly <= 15 MB)
+- getFile download limit: 20 MB (chunks <= 15 MB ensure every part is automatically re-downloadable!)
+- Retry with exponential backoff & honoring Telegram HTTP 429 `retry_after`
+- Streaming chunk I/O (never loads full large backups into RAM)
+- Zero permanent disk storage on Render!
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import shutil
+import tempfile
 from pathlib import Path
-from typing import Any, Callable, Coroutine, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Coroutine, Dict, List, Optional
 
 import httpx
 
 from app.config import Settings
-from app.core.crypto import constant_time_equals
+from app.core.crypto import constant_time_equals, generate_short_id
 from app.core.http_client import SharedHTTPClient
 from app.core.timezone import format_vn
 from app.db.manager import DatabaseManager
@@ -29,6 +34,8 @@ from app.services.database_service import DatabaseService
 from app.services.quota_engine import QuotaEngine
 
 logger = logging.getLogger("datarin.telegram")
+
+STREAM_BLOCK_BYTES = 256 * 1024
 
 
 class TelegramService:
@@ -50,14 +57,19 @@ class TelegramService:
         self.quota = quota
         self.databases = databases
 
-        # Set later to avoid circular dependency with Backup/Restore engines
+        # Bound later by AppContainer to avoid circular dependency
         self._trigger_backup_fn: Optional[Callable[[str, str], Coroutine[Any, Any, Dict[str, Any]]]] = None
         self._trigger_restore_fn: Optional[
             Callable[[str, str, Optional[str], Optional[str], Optional[str]], Coroutine[Any, Any, Dict[str, Any]]]
         ] = None
 
-        # Captured messages & uploads during test mode (never used in production)
+        # Ephemeral mock Telegram Bot API transport ONLY in non-production when TELEGRAM_BOT_TOKEN is unset.
+        # Enforces exact Telegram 50MB upload / 20MB getFile download limits and auto-cleans on shutdown.
         self.test_outbox: List[Dict[str, Any]] = []
+        self._mock_storage_dir: Optional[Path] = None
+        self._mock_files: Dict[str, Path] = {}
+        self.mock_fail_next_uploads: int = 0
+        self.mock_fail_next_downloads: int = 0
 
     def bind_backup_restore_handlers(
         self,
@@ -66,6 +78,22 @@ class TelegramService:
     ) -> None:
         self._trigger_backup_fn = backup_fn
         self._trigger_restore_fn = restore_fn
+
+    def _is_mock_mode(self) -> bool:
+        tok = self.settings.telegram_bot_token
+        return (not self.settings.is_production) and (not tok or tok.startswith("CHANGE_ME"))
+
+    def _ensure_mock_dir(self) -> Path:
+        if self._mock_storage_dir is None or not self._mock_storage_dir.exists():
+            self._mock_storage_dir = Path(tempfile.mkdtemp(prefix="datarin_tg_mock_"))
+        return self._mock_storage_dir
+
+    def close_mock_storage(self) -> None:
+        """Delete ephemeral mock Telegram files on shutdown (never persisted on disk)."""
+        if self._mock_storage_dir and self._mock_storage_dir.exists():
+            shutil.rmtree(self._mock_storage_dir, ignore_errors=True)
+        self._mock_storage_dir = None
+        self._mock_files.clear()
 
     def verify_webhook_secret(self, header_secret: Optional[str]) -> None:
         expected = self.settings.telegram_webhook_secret
@@ -80,94 +108,238 @@ class TelegramService:
         return f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/{method}"
 
     async def send_message(self, chat_id: str, text: str) -> bool:
+        if self._is_mock_mode():
+            self.test_outbox.append({"type": "message", "chat_id": str(chat_id), "text": text})
+            return True
+
         if not self.settings.telegram_bot_token or self.settings.telegram_bot_token.startswith("CHANGE_ME"):
-            if not self.settings.is_production:
-                self.test_outbox.append({"type": "message", "chat_id": str(chat_id), "text": text})
-                return True
             logger.warning("Telegram bot token missing; skipping send_message.")
             return False
 
-        try:
-            resp = await self.http_pool.client.post(
-                self._bot_api_url("sendMessage"),
-                json={"chat_id": str(chat_id), "text": text[:4000], "disable_web_page_preview": True},
-                timeout=10.0,
-            )
-            return resp.status_code == 200
-        except httpx.HTTPError as exc:
-            logger.warning("Telegram sendMessage failed: %s", type(exc).__name__)
-            return False
+        for attempt in range(1, 4):
+            try:
+                resp = await self.http_pool.client.post(
+                    self._bot_api_url("sendMessage"),
+                    json={"chat_id": str(chat_id), "text": text[:4000], "disable_web_page_preview": True},
+                    timeout=12.0,
+                )
+                if resp.status_code == 200:
+                    return True
+                if resp.status_code == 429:
+                    retry_after = float(resp.json().get("parameters", {}).get("retry_after", 2))
+                    await asyncio.sleep(min(retry_after, 10.0))
+                    continue
+                logger.warning("Telegram sendMessage HTTP %s", resp.status_code)
+                return False
+            except httpx.HTTPError as exc:
+                logger.warning("Telegram sendMessage retry=%s error=%s", attempt, type(exc).__name__)
+                await asyncio.sleep(min(2.0 * attempt, 5.0))
+        return False
 
-    async def send_document(self, chat_id: str, file_path: Path, filename: str, caption: str) -> Dict[str, Optional[str]]:
-        """Upload an encrypted backup file (<42 MB) to Telegram; returns message_id & file_id."""
-        if not self.settings.telegram_bot_token or self.settings.telegram_bot_token.startswith("CHANGE_ME"):
-            if not self.settings.is_production:
+    async def send_document(
+        self,
+        chat_id: str,
+        file_path: Path,
+        filename: str,
+        caption: str,
+        *,
+        max_retries: int = 4,
+    ) -> Dict[str, str]:
+        """Upload a <= 15 MB encrypted chunk or manifest to Telegram with strict Bot API limit check & retries.
+
+        Raises DatarinError(BACKUP_FAILED) if upload fails after retries so backups never falsely succeed.
+        """
+        fsize = file_path.stat().st_size
+        if fsize > self.settings.telegram_bot_api_upload_cap_bytes:
+            raise DatarinError(
+                ErrorCode.FILE_TOO_LARGE,
+                f"Tệp vượt giới hạn tải lên của Telegram Bot API ({self.settings.telegram_bot_api_upload_cap_bytes // (1024 * 1024)} MB).",
+                status_code=413,
+            )
+
+        if self._is_mock_mode():
+            for attempt in range(1, max_retries + 1):
+                if self.mock_fail_next_uploads > 0:
+                    self.mock_fail_next_uploads -= 1
+                    if attempt == max_retries:
+                        raise DatarinError(ErrorCode.BACKUP_FAILED, "Mô phỏng mất kết nối Telegram khi tải phần backup.", 502)
+                    await asyncio.sleep(0.02)
+                    continue
+                mock_dir = self._ensure_mock_dir()
                 msg_id = f"tgmsg_{len(self.test_outbox) + 1}"
-                file_id = f"tgfile_{filename}"
+                file_id = generate_short_id("tgf", nbytes=10)
+                stored = mock_dir / f"{file_id}.bin"
+                # Stream copy so mock mode also never loads large buffers unnecessarily
+                with file_path.open("rb") as fin, stored.open("wb") as fout:
+                    shutil.copyfileobj(fin, fout, length=STREAM_BLOCK_BYTES)
+                self._mock_files[file_id] = stored
                 self.test_outbox.append(
                     {
                         "type": "document",
                         "chat_id": str(chat_id),
                         "filename": filename,
-                        "size": file_path.stat().st_size if file_path.exists() else 0,
+                        "size": fsize,
                         "caption": caption,
                         "message_id": msg_id,
                         "file_id": file_id,
                     }
                 )
                 return {"message_id": msg_id, "file_id": file_id}
-            return {"message_id": None, "file_id": None}
 
-        try:
-            with file_path.open("rb") as fh:
-                resp = await self.http_pool.client.post(
-                    self._bot_api_url("sendDocument"),
-                    data={"chat_id": str(chat_id), "caption": caption[:1000]},
-                    files={"document": (filename, fh, "application/octet-stream")},
-                    timeout=60.0,
-                )
-            if resp.status_code != 200:
-                logger.warning("Telegram sendDocument failed status=%s", resp.status_code)
-                return {"message_id": None, "file_id": None}
-            res = resp.json().get("result", {})
-            doc = res.get("document", {})
-            return {
-                "message_id": str(res.get("message_id")) if res.get("message_id") else None,
-                "file_id": doc.get("file_id"),
-            }
-        except httpx.HTTPError as exc:
-            logger.warning("Telegram sendDocument network error: %s", type(exc).__name__)
-            return {"message_id": None, "file_id": None}
-
-    async def download_file_bytes(self, file_id: str, max_bytes: int) -> bytes:
-        """Download a Telegram document safely with size ceiling (Telegram Bot API cap is 20MB)."""
         if not self.settings.telegram_bot_token or self.settings.telegram_bot_token.startswith("CHANGE_ME"):
-            raise DatarinError(ErrorCode.RESTORE_FAILED, "Telegram Bot Token chưa cấu hình để tải file.", 503)
-
-        info_resp = await self.http_pool.client.get(
-            self._bot_api_url("getFile"), params={"file_id": file_id}, timeout=10.0
-        )
-        if info_resp.status_code != 200:
-            raise DatarinError(ErrorCode.RESTORE_FAILED, "Không thể lấy thông tin tệp backup từ Telegram.", 502)
-        finfo = info_resp.json().get("result", {})
-        fsize = int(finfo.get("file_size") or 0)
-        if fsize > max_bytes:
             raise DatarinError(
-                ErrorCode.FILE_TOO_LARGE,
-                "Tệp vượt giới hạn tải xuống qua Telegram Bot API. Hãy khôi phục từ kho lưu trữ mã hóa trên Dashboard.",
-                status_code=413,
+                ErrorCode.BACKUP_FAILED,
+                "TELEGRAM_BOT_TOKEN chưa được cấu hình để vận chuyển bản sao lưu.",
+                status_code=503,
             )
-        fpath = finfo.get("file_path")
-        if not fpath or ".." in fpath:
-            raise DatarinError(ErrorCode.RESTORE_FAILED, "Đường dẫn tệp Telegram không hợp lệ.", 400)
+
+        last_err = "Telegram upload failed"
+        for attempt in range(1, max_retries + 1):
+            try:
+                if self.settings.telegram_chunk_pace_seconds > 0 and attempt == 1:
+                    await asyncio.sleep(self.settings.telegram_chunk_pace_seconds)
+                with file_path.open("rb") as fh:
+                    resp = await self.http_pool.client.post(
+                        self._bot_api_url("sendDocument"),
+                        data={"chat_id": str(chat_id), "caption": caption[:1000]},
+                        files={"document": (filename, fh, "application/octet-stream")},
+                        timeout=90.0,
+                    )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    res = payload.get("result", {})
+                    doc = res.get("document", {})
+                    mid = str(res.get("message_id")) if res.get("message_id") is not None else ""
+                    fid = str(doc.get("file_id") or "")
+                    if mid and fid:
+                        return {"message_id": mid, "file_id": fid}
+                    last_err = "Telegram response missing message_id or file_id"
+                elif resp.status_code == 429:
+                    retry_after = float(resp.json().get("parameters", {}).get("retry_after", 3))
+                    logger.warning("Telegram 429 rate-limited; sleeping %.1fs (attempt %s)", retry_after, attempt)
+                    await asyncio.sleep(min(retry_after + 0.5, 30.0))
+                    continue
+                else:
+                    last_err = f"Telegram HTTP {resp.status_code}"
+                    logger.warning("Telegram sendDocument failed (%s) attempt=%s", last_err, attempt)
+            except httpx.HTTPError as exc:
+                last_err = f"Network error ({type(exc).__name__})"
+                logger.warning("Telegram sendDocument network error attempt=%s: %s", attempt, type(exc).__name__)
+            await asyncio.sleep(min(2.0 ** attempt, 15.0))
+
+        raise DatarinError(
+            ErrorCode.BACKUP_FAILED,
+            f"Không thể gửi phần backup lên Telegram sau {max_retries} lần thử ({last_err}).",
+            status_code=502,
+        )
+
+    async def iter_download_file(
+        self,
+        file_id: str,
+        *,
+        max_bytes: Optional[int] = None,
+        max_retries: int = 4,
+    ) -> AsyncIterator[bytes]:
+        """Stream-download a file from Telegram Bot API (`getFile` + `/file/bot.../`) in 256 KB blocks.
+
+        Strictly enforces Telegram Bot API's 20 MB `getFile` download ceiling and retries transient drops.
+        """
+        cap = min(
+            max_bytes or self.settings.telegram_bot_api_download_cap_bytes,
+            self.settings.telegram_bot_api_download_cap_bytes,
+        )
+
+        if self._is_mock_mode():
+            for attempt in range(1, max_retries + 1):
+                if self.mock_fail_next_downloads > 0:
+                    self.mock_fail_next_downloads -= 1
+                    if attempt == max_retries:
+                        raise DatarinError(ErrorCode.RESTORE_FAILED, "Mô phỏng mất kết nối Telegram khi tải phần backup.", 502)
+                    await asyncio.sleep(0.02)
+                    continue
+                p = self._mock_files.get(file_id)
+                if not p or not p.exists():
+                    raise DatarinError(ErrorCode.RESTORE_FAILED, "Không tìm thấy tệp backup trên Telegram (có thể đã bị xóa).", 404)
+                sz = p.stat().st_size
+                if sz > cap:
+                    raise DatarinError(
+                        ErrorCode.FILE_TOO_LARGE,
+                        f"Phần backup ({sz} bytes) vượt giới hạn tải xuống 20 MB của Telegram Bot API.",
+                        status_code=413,
+                    )
+                with p.open("rb") as fh:
+                    while True:
+                        blk = fh.read(STREAM_BLOCK_BYTES)
+                        if not blk:
+                            break
+                        yield blk
+                return
+
+        if not self.settings.telegram_bot_token or self.settings.telegram_bot_token.startswith("CHANGE_ME"):
+            raise DatarinError(ErrorCode.RESTORE_FAILED, "TELEGRAM_BOT_TOKEN chưa cấu hình để tải tệp từ Telegram.", 503)
+
+        # Resolve file_path via getFile with retry
+        fpath: Optional[str] = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                info_resp = await self.http_pool.client.get(
+                    self._bot_api_url("getFile"), params={"file_id": file_id}, timeout=15.0
+                )
+                if info_resp.status_code == 200:
+                    finfo = info_resp.json().get("result", {})
+                    fsize = int(finfo.get("file_size") or 0)
+                    if fsize > cap:
+                        raise DatarinError(
+                            ErrorCode.FILE_TOO_LARGE,
+                            f"Tệp vượt giới hạn tải xuống 20 MB của Telegram Bot API ({fsize} bytes).",
+                            status_code=413,
+                        )
+                    cand = finfo.get("file_path") or ""
+                    if not cand or ".." in cand or cand.startswith("/"):
+                        raise DatarinError(ErrorCode.RESTORE_FAILED, "Đường dẫn tệp Telegram không hợp lệ.", 400)
+                    fpath = cand
+                    break
+                if info_resp.status_code == 429:
+                    retry_after = float(info_resp.json().get("parameters", {}).get("retry_after", 3))
+                    await asyncio.sleep(min(retry_after + 0.5, 20.0))
+                    continue
+                if info_resp.status_code in (400, 404):
+                    raise DatarinError(
+                        ErrorCode.RESTORE_FAILED,
+                        "Tệp không còn tồn tại trên máy chủ Telegram hoặc file_id không hợp lệ.",
+                        status_code=404,
+                    )
+            except DatarinError:
+                raise
+            except httpx.HTTPError as exc:
+                logger.warning("Telegram getFile retry=%s error=%s", attempt, type(exc).__name__)
+            await asyncio.sleep(min(2.0 ** attempt, 12.0))
+
+        if not fpath:
+            raise DatarinError(ErrorCode.RESTORE_FAILED, "Không thể lấy thông tin tệp từ Telegram sau nhiều lần thử.", 502)
 
         dl_url = f"https://api.telegram.org/file/bot{self.settings.telegram_bot_token}/{fpath}"
-        dl_resp = await self.http_pool.client.get(dl_url, timeout=60.0)
-        if dl_resp.status_code != 200:
-            raise DatarinError(ErrorCode.RESTORE_FAILED, "Tải tệp từ Telegram thất bại.", 502)
-        if len(dl_resp.content) > max_bytes:
-            raise DatarinError(ErrorCode.FILE_TOO_LARGE, "Kích thước tệp vượt giới hạn cho phép.", 413)
-        return dl_resp.content
+        total = 0
+        try:
+            async with self.http_pool.client.stream("GET", dl_url, timeout=90.0) as resp:
+                if resp.status_code != 200:
+                    raise DatarinError(ErrorCode.RESTORE_FAILED, f"Tải tệp từ Telegram thất bại (HTTP {resp.status_code}).", 502)
+                async for block in resp.aiter_bytes(STREAM_BLOCK_BYTES):
+                    total += len(block)
+                    if total > cap:
+                        raise DatarinError(ErrorCode.FILE_TOO_LARGE, "Kích thước tệp tải về vượt giới hạn 20 MB.", 413)
+                    yield block
+        except DatarinError:
+            raise
+        except httpx.HTTPError as exc:
+            raise DatarinError(ErrorCode.RESTORE_FAILED, f"Đứt kết nối khi tải tệp từ Telegram ({type(exc).__name__}).", 502) from exc
+
+    async def download_file_bytes(self, file_id: str, max_bytes: int = 2 * 1024 * 1024) -> bytes:
+        """Download small files (such as JSON manifest) with strict cap."""
+        chunks: List[bytes] = []
+        async for blk in self.iter_download_file(file_id, max_bytes=max_bytes):
+            chunks.append(blk)
+        return b"".join(chunks)
 
     async def _find_user_by_tg(self, telegram_id: str) -> Optional[Dict[str, Any]]:
         res = await self.db.auth_db.execute(
@@ -217,23 +389,22 @@ class TelegramService:
     ) -> str:
         if cmd == "/start":
             return (
-                "🚀 Chào mừng đến với DATARIN — Database Cloud Platform!\n"
-                "Liên kết tài khoản để kích hoạt gói, nhận cảnh báo tài nguyên và tự động sao lưu mã hóa.\n\n"
-                "• Lấy mã liên kết tại Dashboard -> Bảo mật & Telegram, sau đó gửi:\n"
-                "  /link MA_LIEN_KET\n"
+                "Chào mừng đến với DATARIN — Database Cloud Platform!\n"
+                "Liên kết tài khoản để kích hoạt gói, nhận cảnh báo tài nguyên và sao lưu mã hóa chia phần <=15 MB kèm tệp Manifest.\n\n"
+                "• Lấy mã liên kết tại Dashboard -> Bảo mật, sau đó gửi: /link MA_LIEN_KET\n"
                 "• Gõ /help để xem toàn bộ danh sách lệnh."
             )
 
         if cmd == "/help":
             return (
-                "📘 Danh sách lệnh DATARIN Bot:\n"
+                "Danh sách lệnh DATARIN Bot:\n"
                 "/start — Khởi động\n"
                 "/link CODE — Liên kết tài khoản DATARIN\n"
                 "/status — Kiểm tra gói dịch vụ & thời hạn\n"
                 "/usage — Xem hạn mức dòng đọc, dòng ghi, dung lượng\n"
                 "/db — Danh sách database của bạn\n"
-                "/backup [DB_ID] — Yêu cầu tạo bản backup mã hóa\n"
-                "/up CODE — Reply vào file backup cũ để khôi phục dữ liệu\n"
+                "/backup [DB_ID] — Tạo bản backup mã hóa chia phần + file Manifest\n"
+                "/up CODE — Reply vào file Manifest cũ để tự động tải toàn bộ phần và khôi phục\n"
                 "/renew — Hướng dẫn gia hạn gói\n"
                 "/plans — Xem bảng giá dịch vụ\n"
                 "/balance — Xem số dư ví VNĐ\n"
@@ -243,7 +414,7 @@ class TelegramService:
 
         if cmd == "/plans":
             plans = await self.billing.list_plans()
-            lines = ["💎 Bảng giá DATARIN Database Cloud:"]
+            lines = ["Bảng giá DATARIN Database Cloud:"]
             for p in plans:
                 lines.append(
                     f"• {p['name']}: {int(p['price_vnd']):,}đ / {p['duration_days']} ngày | "
@@ -255,29 +426,28 @@ class TelegramService:
 
         if cmd == "/link":
             if not arg:
-                return "⚠️ Cú pháp đúng: /link MA_LIEN_KET (lấy mã tại Dashboard DATARIN)."
+                return "Cú pháp đúng: /link MA_LIEN_KET (lấy mã tại Dashboard DATARIN)."
             try:
                 user = await self.auth.complete_telegram_link(
                     code=arg, telegram_id=tg_id, telegram_username=tg_username
                 )
                 return (
-                    f"✅ Liên kết thành công tài khoản DATARIN: {user['username']} ({user['email']}).\n"
-                    "Bạn đã có thể nhận gói Free hoặc kích hoạt gói trả phí ngay trên Dashboard!"
+                    f"Liên kết thành công tài khoản DATARIN: {user['username']} ({user['email']}).\n"
+                    "Bạn đã có thể nhận gói Free hoặc kích hoạt gói trả phí ngay trên Dashboard."
                 )
             except DatarinError as exc:
-                return f"❌ {exc.message}"
+                return f"Lỗi: {exc.message}"
 
-        # All remaining commands require a linked account
         user = await self._find_user_by_tg(tg_id)
         if not user:
-            return "🔒 Tài khoản Telegram này chưa liên kết với DATARIN. Hãy lấy mã trên Dashboard và gửi /link CODE."
+            return "Tài khoản Telegram này chưa liên kết với DATARIN. Hãy lấy mã trên Dashboard và gửi /link CODE."
 
         if cmd == "/status":
             ent = await self.quota.get_active_entitlements(user["id"])
             if not ent:
-                return "📦 Bạn chưa kích hoạt gói dịch vụ nào. Gõ /plans để xem bảng giá."
+                return "Bạn chưa kích hoạt gói dịch vụ nào. Gõ /plans để xem bảng giá."
             return (
-                f"📊 Trạng thái gói DATARIN ({user['username']})\n"
+                f"Trạng thái gói DATARIN ({user['username']})\n"
                 f"• Gói: {ent.plan_code} ({ent.status})\n"
                 f"• Hết hạn: {format_vn(ent.expires_at)}\n"
                 f"• Giới hạn: {ent.storage_limit_mb} MB | {ent.max_databases} DB | {ent.rate_limit_rps} req/s"
@@ -286,20 +456,20 @@ class TelegramService:
         if cmd == "/usage":
             snap = await self.quota.get_usage_snapshot(user["id"])
             if not snap.get("has_plan"):
-                return "📦 Chưa có gói dịch vụ hoạt động."
+                return "Chưa có gói dịch vụ hoạt động."
             m = snap["metrics"]
             return (
-                f"📈 Tài nguyên gói {snap['plan_code']}:\n"
+                f"Tài nguyên gói {snap['plan_code']}:\n"
                 f"• Dung lượng: {m['storage']['used_mb']} / {m['storage']['limit_mb']} MB ({m['storage']['percent']}%)\n"
-                f"• Dòng đọc (Engine): {m['rows_read']['used']:,} / {m['rows_read']['limit']:,} ({m['rows_read']['percent']}%)\n"
-                f"• Dòng ghi (Engine): {m['rows_written']['used']:,} / {m['rows_written']['limit']:,} ({m['rows_written']['percent']}%)\n"
+                f"• Dòng đọc: {m['rows_read']['used']:,} / {m['rows_read']['limit']:,} ({m['rows_read']['percent']}%)\n"
+                f"• Dòng ghi: {m['rows_written']['used']:,} / {m['rows_written']['limit']:,} ({m['rows_written']['percent']}%)\n"
                 f"• Dòng trả về: {m['rows_returned']:,} | API Requests: {m['api_requests']:,}"
             )
 
         if cmd == "/balance":
             w = await self.billing.get_wallet(user["id"])
             return (
-                f"💰 Số dư tài khoản {user['username']}:\n"
+                f"Số dư tài khoản {user['username']}:\n"
                 f"• Số dư khả dụng: {int(w['balance_vnd']):,}đ\n"
                 f"• Tổng đã nạp: {int(w['total_deposited_vnd']):,}đ\n"
                 f"• Nạp tiền tự động VietQR tại: {self.settings.public_base_url}/dashboard"
@@ -308,8 +478,8 @@ class TelegramService:
         if cmd == "/db":
             dbs = await self.databases.list_databases(user["id"])
             if not dbs:
-                return "🗄️ Bạn chưa tạo database nào. Tạo ngay trên Dashboard DATARIN."
-            lines = [f"🗄️ Danh sách Database ({len(dbs)}):"]
+                return "Bạn chưa tạo database nào. Tạo ngay trên Dashboard DATARIN."
+            lines = [f"Danh sách Database ({len(dbs)}):"]
             for d in dbs:
                 lines.append(
                     f"• {d['name']} (ID: {d['id']}) — {d['status']} — {d['storage_mb_used']} MB"
@@ -320,66 +490,69 @@ class TelegramService:
             ent = await self.quota.get_active_entitlements(user["id"])
             plan_txt = f"{ent.plan_code} (hết hạn {format_vn(ent.expires_at)})" if ent else "chưa có gói"
             return (
-                f"🔄 Gia hạn gói DATARIN\n"
+                f"Gia hạn gói DATARIN\n"
                 f"• Hiện tại: {plan_txt}\n"
-                f"• Vui lòng truy cập Dashboard -> Thanh toán để gia hạn bằng số dư hoặc VietQR:\n"
+                f"• Truy cập Dashboard -> Gói & Ví để gia hạn bằng số dư hoặc VietQR:\n"
                 f"{self.settings.public_base_url}/dashboard"
             )
 
         if cmd == "/backup":
             dbs = await self.databases.list_databases(user["id"])
             if not dbs:
-                return "⚠️ Không có database nào để sao lưu."
+                return "Không có database nào để sao lưu."
             target = next((d for d in dbs if d["id"] == arg), dbs[0]) if arg else dbs[0]
             if not self._trigger_backup_fn:
-                return "⚠️ Hệ thống backup đang khởi tạo, vui lòng thử lại sau."
+                return "Hệ thống backup đang khởi tạo, vui lòng thử lại sau."
             try:
                 res = await self._trigger_backup_fn(user["id"], target["id"])
                 return (
-                    f"🛡️ Backup thành công cho '{target['name']}'!\n"
+                    f"Backup thành công cho '{target['name']}'!\n"
                     f"• Backup ID: {res['backup_id']}\n"
+                    f"• Số phần mã hóa (<=15 MB/phần): {res['total_parts']}\n"
                     f"• SHA-256: {res['sha256_checksum'][:16]}...\n"
-                    f"• Đã kiểm chứng có thể khôi phục: {'Có' if res.get('restore_verified') else 'Đang kiểm tra'}"
+                    f"• Xác minh tải lại & khôi phục: {'ĐẠT' if res.get('restore_verified') and res.get('download_verified') else 'Đang kiểm tra'}\n"
+                    "• Để khôi phục sau này, chỉ cần reply vào tệp Manifest với lệnh: /up MA_GOI"
                 )
             except DatarinError as exc:
-                return f"❌ Backup thất bại: {exc.message}"
+                return f"Backup thất bại: {exc.message}"
 
         if cmd == "/up":
             if not arg:
-                return "⚠️ Hãy reply trực tiếp vào tin nhắn chứa file backup cũ và gửi: /up MA_GOI_KHOI_PHUC"
+                return "Hãy reply trực tiếp vào tệp Manifest backup cũ và gửi: /up MA_GOI_KHOI_PHUC"
             reply_msg = raw_message.get("reply_to_message") or {}
             replied_msg_id = str(reply_msg.get("message_id")) if reply_msg.get("message_id") else None
             replied_doc = reply_msg.get("document") or {}
             replied_file_id = replied_doc.get("file_id")
             if not replied_msg_id and not replied_file_id:
-                return "⚠️ Bạn cần reply trực tiếp vào tin nhắn chứa bản backup cũ kèm lệnh /up CODE_GOI."
+                return "Bạn cần reply trực tiếp vào tệp Manifest (hoặc bản backup cũ) kèm lệnh /up CODE_GOI."
             if not self._trigger_restore_fn:
-                return "⚠️ Hệ thống khôi phục đang khởi tạo."
+                return "Hệ thống khôi phục đang khởi tạo."
             try:
                 res = await self._trigger_restore_fn(
                     tg_id, arg, chat_id, replied_msg_id, replied_file_id
                 )
                 return (
-                    f"✅ Khôi phục dữ liệu thành công!\n"
+                    f"Khôi phục dữ liệu thành công!\n"
                     f"• Database mới: {res['database']['name']} (ID: {res['database']['id']})\n"
+                    f"• Số phần đã tự động tải & ghép: {res.get('parts_downloaded', 1)}\n"
                     f"• Trạng thái: {res['database']['status']}\n"
                     f"• Kiểm tra toàn vẹn SQLite: OK"
                 )
             except DatarinError as exc:
-                return f"❌ Khôi phục thất bại: {exc.message}"
+                return f"Khôi phục thất bại: {exc.message}"
 
         if cmd == "/unlink":
             if not arg:
                 ch = await self.auth.create_telegram_unlink_challenge(user["id"])
                 return (
-                    "⚠️ Yêu cầu hủy liên kết Telegram\n"
-                    "Lưu ý: Tài khoản cần liên kết Telegram để nhận backup tự động khi gói hết hạn.\n"
+                    "Yêu cầu hủy liên kết Telegram\n"
+                    "Lưu ý: Tài khoản cần liên kết Telegram để vận chuyển bản backup khi gói hết hạn.\n"
                     f"Để xác nhận hủy liên kết, gửi lại lệnh sau trong vòng 10 phút:\n/unlink {ch['code']}"
                 )
             try:
                 await self.auth.confirm_telegram_unlink(user["id"], arg)
-                return "✅ Đã hủy liên kết Telegram khỏi tài khoản DATARIN."
+                return "Đã hủy liên kết Telegram khỏi tài khoản DATARIN."
             except DatarinError as exc:
-                return f"❌ {exc.message}"
+                return f"Lỗi: {exc.message}"
 
-        return "❓ Lệnh không hợp lệ. Gõ /help để xem hướng dẫn."
+        return "Lệnh không hợp lệ. Gõ /help để xem hướng dẫn."

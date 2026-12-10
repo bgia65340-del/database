@@ -1,13 +1,17 @@
-"""Encrypted Restore Engine — Telegram `/up CODE_GOI` & Web Restore (Section XII).
+"""Telegram Manifest Auto-Reassembly & Encrypted Restore Engine (DATARIN V1.1 NO-R2).
 
-Security & data-integrity guarantees:
-- Verifies Telegram ID, backup ownership, and one-time user-bound restore code expiry.
-- Verifies new active plan storage headroom before allocating.
-- Verifies SHA-256 checksum before decryption (blocks tampered backups).
-- Decrypts with persistent wrapped DEK (works even after old plan/DB was deleted).
-- Anti-zip-bomb streaming decompression, anti-path-traversal, SQLite header & PRAGMA integrity_check.
-- Stages into temporary DB first, verifies integrity, then promotes to active isolated DB.
-- NEVER overwrites an existing DB without explicit user confirmation + PRE_RESTORE backup.
+Supports replying to the Telegram Manifest file with `/up CODE_GOI` to AUTOMATICALLY:
+1. Verify Telegram ID & strict backup ownership
+2. Verify one-time user-bound restore code, expiry & new plan storage capacity
+3. Download & verify the signed JSON Manifest file from Telegram (HMAC + SHA-256)
+4. Cross-check ordered parts (1..N) against Turso 03 `backup_chunks` (never asking user to re-send parts!)
+5. Stream-download every <= 15 MB part sequentially from Telegram (with retry on disconnect),
+   verifying each chunk's SHA-256 and overall SHA-256
+6. Stream-decrypt (AES-256-GCM) & stream-decompress (anti-zip-bomb) directly into an ephemeral staging SQLite file
+7. Verify SQLite magic header & PRAGMA integrity_check == 'ok'
+8. Promote cleanly into an isolated active customer database (constant-RAM SQLite backup API for local isolated DBs,
+   batched Hrana replay for remote Turso DBs) without overwriting existing DBs unless confirmed + PRE_RESTORE backed up
+9. Automatically delete all temporary files in `finally:`
 """
 
 from __future__ import annotations
@@ -16,23 +20,24 @@ import os
 import sqlite3
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.config import Settings
 from app.core.crypto import KeyRingCipher, hmac_sha256_hex
 from app.core.timezone import parse_utc, utc_now, utc_now_iso
+from app.db.client import LocalSQLiteClient
 from app.db.manager import DatabaseManager
 from app.errors import DatarinError, ErrorCode
 from app.services.backup_engine import BackupEngine
 from app.services.backup_storage import (
-    BackupStorageBackend,
-    stream_decrypt_and_decompress,
-    validate_safe_object_key,
+    stream_decrypt_and_decompress_from_chunks,
+    verify_signed_manifest,
 )
 from app.services.database_service import DatabaseService
 from app.services.quota_engine import QuotaEngine
 from app.services.security_audit import SecurityAuditService
 from app.services.sql_guard import analyze_single_statement
+from app.services.telegram_service import TelegramService
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
 
@@ -43,18 +48,18 @@ class RestoreEngine:
         settings: Settings,
         db: DatabaseManager,
         cipher: KeyRingCipher,
-        storage: BackupStorageBackend,
         databases: DatabaseService,
         backup_engine: BackupEngine,
+        telegram: TelegramService,
         quota: QuotaEngine,
         audit: SecurityAuditService,
     ) -> None:
         self.settings = settings
         self.db = db
         self.cipher = cipher
-        self.storage = storage
         self.databases = databases
         self.backup_engine = backup_engine
+        self.telegram = telegram
         self.quota = quota
         self.audit = audit
 
@@ -67,7 +72,7 @@ class RestoreEngine:
         replied_message_id: Optional[str],
         replied_file_id: Optional[str],
     ) -> Dict[str, Any]:
-        # 1. Verify Telegram user
+        # 1. Verify active Telegram user
         u_res = await self.db.auth_db.execute(
             "SELECT * FROM users WHERE telegram_id = ? AND status = 'ACTIVE' LIMIT 1",
             [str(telegram_id)],
@@ -76,31 +81,51 @@ class RestoreEngine:
         if not user:
             raise DatarinError(ErrorCode.ACCESS_DENIED, "Tài khoản Telegram không hợp lệ hoặc chưa liên kết.", 403)
 
-        # 2. Locate backup referenced by replied Telegram message/file AND verify ownership!
+        # 2. Locate backup via replied Manifest message/file (or any chunk message belonging to that backup)
         backup: Optional[Dict[str, Any]] = None
         if replied_message_id and chat_id:
             b_res = await self.db.system_db.execute(
                 """
                 SELECT * FROM backups
-                WHERE telegram_chat_id = ? AND telegram_message_id = ?
+                WHERE telegram_chat_id = ?
+                  AND (manifest_message_id = ? OR telegram_message_id = ?)
                 ORDER BY created_at DESC LIMIT 1
                 """,
-                [str(chat_id), str(replied_message_id)],
+                [str(chat_id), str(replied_message_id), str(replied_message_id)],
             )
             backup = b_res.first_dict()
+
         if not backup and replied_file_id:
             b_res = await self.db.system_db.execute(
-                "SELECT * FROM backups WHERE telegram_file_id = ? ORDER BY created_at DESC LIMIT 1",
-                [replied_file_id],
+                """
+                SELECT * FROM backups
+                WHERE manifest_file_id = ? OR telegram_file_id = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                [replied_file_id, replied_file_id],
             )
             backup = b_res.first_dict()
+
+        # Fallback: user replied to one of the numbered part messages -> still locate its parent backup cleanly!
+        if not backup and replied_message_id and chat_id:
+            c_res = await self.db.system_db.execute(
+                "SELECT backup_id FROM backup_chunks WHERE telegram_chat_id = ? AND telegram_message_id = ? LIMIT 1",
+                [str(chat_id), str(replied_message_id)],
+            )
+            crow = c_res.first_dict()
+            if crow:
+                b_res = await self.db.system_db.execute(
+                    "SELECT * FROM backups WHERE id = ? LIMIT 1", [crow["backup_id"]]
+                )
+                backup = b_res.first_dict()
 
         if not backup:
             raise DatarinError(
                 ErrorCode.RESTORE_FAILED,
-                "Không tìm thấy bản backup hợp lệ tương ứng tin nhắn bạn đã reply.",
+                "Không tìm thấy tệp Manifest backup hợp lệ tương ứng tin nhắn bạn đã reply.",
                 status_code=404,
             )
+
         if backup["user_id"] != user["id"]:
             await self.audit.log_security(
                 event_type="RESTORE_CROSS_TENANT_BLOCKED",
@@ -131,13 +156,10 @@ class RestoreEngine:
         require_restore_code: bool = True,
         target_db_id: Optional[str] = None,
         confirm_overwrite: bool = False,
-        override_encrypted_path: Optional[Path] = None,
         new_db_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         # 1. Fetch & verify backup ownership
-        b_res = await self.db.system_db.execute(
-            "SELECT * FROM backups WHERE id = ? LIMIT 1", [backup_id]
-        )
+        b_res = await self.db.system_db.execute("SELECT * FROM backups WHERE id = ? LIMIT 1", [backup_id])
         backup = b_res.first_dict()
         if not backup:
             raise DatarinError(ErrorCode.NOT_FOUND, "Không tìm thấy bản backup.", 404)
@@ -200,7 +222,7 @@ class RestoreEngine:
                 status_code=429,
             )
 
-        # 4. Anti-overwrite protection: require explicit confirmation + automatic pre-restore backup!
+        # 4. Anti-overwrite protection: require explicit confirmation + automatic PRE_RESTORE backup
         if target_db_id:
             if not confirm_overwrite:
                 raise DatarinError(
@@ -212,38 +234,59 @@ class RestoreEngine:
                 user_id=user_id, db_id=target_db_id, trigger_type="PRE_RESTORE", lock_for_expiry=False
             )
 
-        # 5. Fetch encrypted artifact, verify SHA-256, decrypt, anti-zip-bomb decompress & stage
-        fd_e, tmp_enc_str = tempfile.mkstemp(prefix="datarin_rst_enc_", suffix=".drnbk")
-        os.close(fd_e)
-        tmp_enc = Path(tmp_enc_str)
+        # 5. Download & verify Telegram Manifest + cross-check ordered `backup_chunks` in Turso 03
+        parts_to_fetch: List[Dict[str, Any]] = await self.backup_engine.get_backup_chunks(backup_id)
+        if not parts_to_fetch:
+            raise DatarinError(ErrorCode.RESTORE_FAILED, "Không tìm thấy danh sách các phần backup trong Turso.", 404)
 
-        fd_s, tmp_stage_str = tempfile.mkstemp(prefix="datarin_rst_stage_", suffix=".sqlite")
+        if backup.get("manifest_file_id"):
+            manifest_raw = await self.telegram.download_file_bytes(
+                backup["manifest_file_id"], max_bytes=2 * 1024 * 1024
+            )
+            manifest = verify_signed_manifest(
+                manifest_raw,
+                signing_secret=self.settings.token_hash_secret,
+                expected_backup_id=backup_id,
+                expected_manifest_sha256=backup.get("manifest_sha256"),
+            )
+            # Cross-check manifest parts against Turso 03 metadata (zero tampering / zero missing part)
+            m_parts = manifest["parts"]
+            if len(m_parts) != len(parts_to_fetch):
+                raise DatarinError(
+                    ErrorCode.RESTORE_FAILED,
+                    "Số phần backup trong tệp Manifest không khớp với metadata Turso.",
+                    status_code=400,
+                )
+            for mp, tp in zip(m_parts, parts_to_fetch):
+                if (
+                    int(mp["part_index"]) != int(tp["part_index"])
+                    or mp["telegram_file_id"] != tp["telegram_file_id"]
+                    or mp["sha256"].lower() != tp["sha256"].lower()
+                ):
+                    raise DatarinError(
+                        ErrorCode.RESTORE_FAILED,
+                        f"Metadata phần #{tp['part_index']} không khớp giữa tệp Manifest và Turso.",
+                        status_code=400,
+                    )
+
+        # 6. Stream-download all Telegram parts (1..N), verify checksums, stream-decrypt & gunzip into staging DB
+        fd_s, tmp_stage_str = tempfile.mkstemp(prefix=f"datarin_rst_{backup_id}_", suffix=".sqlite")
         os.close(fd_s)
         tmp_stage = Path(tmp_stage_str)
 
         try:
-            if override_encrypted_path is not None:
-                validate_safe_object_key(override_encrypted_path.name)
-                tmp_enc.write_bytes(override_encrypted_path.read_bytes())
-            else:
-                obj_key = validate_safe_object_key(backup.get("storage_object_key") or "")
-                await self.storage.get_file_to_path(obj_key, tmp_enc)
-
-            # Unwrap persistent DEK (works even if original DB/plan was deleted!)
             aad = f"backup:{backup['id']}:{user_id}"
             dek = self.cipher.unwrap_dek(backup["wrapped_dek_enc"], aad=aad)
 
-            # Decrypt + SHA-256 verify + anti-zip-bomb streaming decompression bounded by plan storage limit
-            decompressed_bytes = stream_decrypt_and_decompress(
-                tmp_enc,
-                tmp_stage,
-                dek,
-                aad,
-                expected_sha256=backup.get("sha256_checksum"),
-                max_decompressed_bytes=min(ent.storage_limit_bytes, 2 * 1024 * 1024 * 1024),
+            decompressed_bytes, _ = await stream_decrypt_and_decompress_from_chunks(
+                chunk_stream=self.backup_engine._iter_verified_telegram_parts(parts_to_fetch),
+                dst_sqlite_path=tmp_stage,
+                dek=dek,
+                aad_str=aad,
+                expected_total_sha256=backup.get("sha256_checksum"),
+                max_decompressed_bytes=min(ent.storage_limit_bytes, 2 * 1024 * 1024 * 1024 + 64 * 1024 * 1024),
             )
 
-            # Double-check actual decompressed size fits remaining plan storage
             if used_bytes + decompressed_bytes > ent.storage_limit_bytes:
                 raise DatarinError(
                     ErrorCode.STORAGE_QUOTA_EXCEEDED,
@@ -261,7 +304,7 @@ class RestoreEngine:
                     status_code=400,
                 )
 
-            stage_conn = sqlite3.connect(f"file:{tmp_stage.as_posix()}?mode=ro", uri=True)
+            stage_conn = sqlite3.connect(f"file:{tmp_stage.as_posix()}?mode=ro&immutable=1", uri=True)
             try:
                 chk = stage_conn.execute("PRAGMA integrity_check;").fetchone()
                 if not chk or chk[0] != "ok":
@@ -278,16 +321,15 @@ class RestoreEngine:
                     """
                 ).fetchall()
 
-                # Validate every DDL statement in staging DB through SQLGuard before touching live DB
+                # Validate every DDL statement through SQLGuard before touching live DB
                 for _, _, ssql in schema_items:
                     analyze_single_statement(ssql, max_sql_bytes=self.settings.max_gateway_sql_bytes)
 
-                # 6. Provision fresh isolated DB (or clean target DB) and replay verified data
+                # 7. Provision fresh isolated DB (or clean target DB) and promote verified data
                 if target_db_id:
                     dest_meta = await self.databases.get_database(user_id, target_db_id)
                 else:
                     base_name = (new_db_name or f"{backup['db_name']}_restored")[:38]
-                    # Ensure unique name
                     candidate = base_name
                     existing_names = {d["name"].lower() for d in await self.databases.list_databases(user_id)}
                     suffix = 1
@@ -303,45 +345,54 @@ class RestoreEngine:
                 )
 
                 dest_client = self.databases._client_for(dest_row)
-                if target_db_id:
-                    # Drop existing user tables cleanly before replay
-                    old_tbls = await dest_client.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-                        read_only=True,
-                    )
-                    for (ot,) in old_tbls.rows:
-                        await dest_client.execute(f'DROP TABLE IF EXISTS "{ot}"', read_only=False)
-
-                table_names = []
-                for stype, sname, ssql in schema_items:
-                    await dest_client.execute(ssql, read_only=False)
-                    if stype == "table":
-                        table_names.append(sname)
-
-                for tname in table_names:
-                    cur = stage_conn.execute(f'SELECT * FROM "{tname}"')
-                    cols = [d[0] for d in cur.description]
-                    col_sql = ", ".join(f'"{c}"' for c in cols)
-                    ph = ", ".join("?" for _ in cols)
-                    ins = f'INSERT INTO "{tname}" ({col_sql}) VALUES ({ph})'
-                    while True:
-                        rows = cur.fetchmany(200)
-                        if not rows:
-                            break
-                        await dest_client.execute_batch(
-                            [(ins, list(r)) for r in rows], transactional=True, read_only=False
+                if isinstance(dest_client, LocalSQLiteClient):
+                    # Constant-RAM page-streaming SQLite backup API (handles up to 2 GB cleanly!)
+                    dst_conn = sqlite3.connect(str(dest_client.db_path))
+                    try:
+                        stage_conn.backup(dst_conn, pages=512)
+                        fchk2 = dst_conn.execute("PRAGMA integrity_check;").fetchone()
+                        if not fchk2 or fchk2[0] != "ok":
+                            raise DatarinError(ErrorCode.RESTORE_FAILED, "Kiểm tra toàn vẹn sau khôi phục thất bại.", 500)
+                    finally:
+                        dst_conn.close()
+                    final_size = await dest_client.get_storage_bytes()
+                else:
+                    if target_db_id:
+                        old_tbls = await dest_client.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                            read_only=True,
                         )
+                        for (ot,) in old_tbls.rows:
+                            await dest_client.execute(f'DROP TABLE IF EXISTS "{ot}"', read_only=False)
 
-                # Final integrity check on active promoted DB
-                final_chk = await dest_client.execute("PRAGMA integrity_check;", read_only=True)
-                if not final_chk.rows or final_chk.rows[0][0] != "ok":
-                    raise DatarinError(ErrorCode.RESTORE_FAILED, "Kiểm tra toàn vẹn database sau khôi phục thất bại.", 500)
+                    table_names = []
+                    for stype, sname, ssql in schema_items:
+                        await dest_client.execute(ssql, read_only=False)
+                        if stype == "table":
+                            table_names.append(sname)
 
-                final_size = await dest_client.get_storage_bytes()
+                    for tname in table_names:
+                        cur = stage_conn.execute(f'SELECT * FROM "{tname}"')
+                        cols = [d[0] for d in cur.description]
+                        col_sql = ", ".join(f'"{c}"' for c in cols)
+                        ph = ", ".join("?" for _ in cols)
+                        ins = f'INSERT INTO "{tname}" ({col_sql}) VALUES ({ph})'
+                        while True:
+                            rows = cur.fetchmany(200)
+                            if not rows:
+                                break
+                            await dest_client.execute_batch(
+                                [(ins, list(r)) for r in rows], transactional=True, read_only=False
+                            )
+
+                    final_chk = await dest_client.execute("PRAGMA integrity_check;", read_only=True)
+                    if not final_chk.rows or final_chk.rows[0][0] != "ok":
+                        raise DatarinError(ErrorCode.RESTORE_FAILED, "Kiểm tra toàn vẹn database sau khôi phục thất bại.", 500)
+                    final_size = await dest_client.get_storage_bytes()
             finally:
                 stage_conn.close()
 
-            # 7. Promote DB to ACTIVE & burn one-time restore code
+            # 8. Promote DB to ACTIVE & burn one-time restore code
             now = utc_now_iso()
             await self.db.system_db.execute(
                 "UPDATE customer_databases SET status = 'ACTIVE', storage_bytes_used = ?, updated_at = ? WHERE id = ?",
@@ -353,7 +404,6 @@ class RestoreEngine:
                     [now, backup_id, rc_row["id"]],
                 )
 
-            # Update user's pooled storage usage
             sres = await self.db.system_db.execute(
                 "SELECT COALESCE(SUM(storage_bytes_used), 0) FROM customer_databases WHERE user_id = ? AND status != 'DELETED'",
                 [user_id],
@@ -366,9 +416,10 @@ class RestoreEngine:
             return {
                 "ok": True,
                 "backup_id": backup_id,
+                "parts_downloaded": len(parts_to_fetch),
                 "database": await self.databases.get_database(user_id, dest_row["id"]),
                 "restored_bytes": final_size,
             }
         finally:
-            tmp_enc.unlink(missing_ok=True)
-            tmp_stage.unlink(missing_ok=True)
+            for suf in ("", "-wal", "-shm", "-journal"):
+                Path(f"{tmp_stage}{suf}").unlink(missing_ok=True)

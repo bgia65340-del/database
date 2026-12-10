@@ -463,7 +463,7 @@ class AdminService:
         ).to_dicts()
         backups = (
             await self.db.system_db.execute(
-                "SELECT id, user_id, db_id, db_name, trigger_type, status, storage_backend, plain_size_bytes, encrypted_size_bytes, restore_verified, retention_until, retry_count, last_error, created_at FROM backups ORDER BY created_at DESC LIMIT 50"
+                "SELECT id, user_id, db_id, db_name, trigger_type, status, storage_backend, total_parts, plain_size_bytes, encrypted_size_bytes, download_verified, restore_verified, retention_until, retry_count, last_error, created_at FROM backups ORDER BY created_at DESC LIMIT 50"
             )
         ).to_dicts()
         tasks = (await self.db.system_db.execute("SELECT * FROM task_queue ORDER BY created_at DESC LIMIT 50")).to_dicts()

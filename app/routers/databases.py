@@ -320,7 +320,8 @@ async def export_database(
                             break
                         yield chunk
             finally:
-                tmp_path.unlink(missing_ok=True)
+                for suf in ("", "-wal", "-shm", "-journal"):
+                    Path(f"{tmp_path}{suf}").unlink(missing_ok=True)
 
         return StreamingResponse(
             _stream_and_cleanup(),
@@ -415,33 +416,32 @@ async def download_encrypted_backup(
     ctx: AuthContext = Depends(require_auth),
     container: AppContainer = Depends(get_container),
 ):
-    b_res = await container.db.system_db.execute(
-        "SELECT * FROM backups WHERE id = ? AND db_id = ? LIMIT 1", [backup_id, db_id]
+    """Stream encrypted backup directly from Telegram chunks (1..N) to user's device (zero Render disk storage)."""
+    bkp, chunk_stream = await container.backup_engine.stream_encrypted_backup_to_user(
+        ctx.user["id"], db_id, backup_id
     )
-    bkp = b_res.first_dict()
-    if not bkp or bkp["user_id"] != ctx.user["id"]:
-        raise DatarinError(ErrorCode.NOT_FOUND, "Không tìm thấy bản backup hoặc không có quyền tải.", 404)
-
-    fd, tmp_s = tempfile.mkstemp(prefix="datarin_dl_", suffix=".drnbk")
-    os.close(fd)
-    tmp_p = Path(tmp_s)
-    await container.backup_storage.get_file_to_path(bkp["storage_object_key"], tmp_p)
-
-    def _iter():
-        try:
-            with tmp_p.open("rb") as fh:
-                while True:
-                    buf = fh.read(128 * 1024)
-                    if not buf:
-                        break
-                    yield buf
-        finally:
-            tmp_p.unlink(missing_ok=True)
-
     return StreamingResponse(
-        _iter(),
+        chunk_stream,
         media_type="application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="{bkp["db_name"]}_{backup_id}.drnbk"'},
+    )
+
+
+@router.get("/{db_id}/backups/{backup_id}/manifest")
+async def download_backup_manifest(
+    db_id: str,
+    backup_id: str,
+    ctx: AuthContext = Depends(require_auth),
+    container: AppContainer = Depends(get_container),
+):
+    """Download the signed JSON Manifest file for independent storage."""
+    bkp, raw_manifest = await container.backup_engine.download_manifest_for_user(
+        ctx.user["id"], db_id, backup_id
+    )
+    return PlainTextResponse(
+        raw_manifest.decode("utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{bkp["db_name"]}_{backup_id}.manifest.json"'},
     )
 
 

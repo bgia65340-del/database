@@ -55,6 +55,7 @@ def make_test_settings(tmp_path: Path, **overrides: Any) -> Settings:
         backup_retention_hours=72,
         backup_chunk_size_bytes=15 * 1024 * 1024,
         telegram_chunk_pace_seconds=0.0,
+        telegram_antispam_seconds=0.0,
         free_plan_enabled=True,
         free_plan_storage_mb=36,
         free_plan_duration_days=7,

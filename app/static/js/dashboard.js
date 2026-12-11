@@ -92,6 +92,22 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("kpi-dbs").textContent = `${data.databases.length} / ${u.has_plan ? u.max_databases : 0}`;
       document.getElementById("kpi-tokens").textContent = `${data.tokens_count} / ${u.has_plan ? u.max_tokens : 0} API Token`;
 
+      // Sync compact top Console header pills
+      const hp = document.getElementById("header-plan-pill");
+      const hb = document.getElementById("header-bal-pill");
+      const ht = document.getElementById("header-tg-pill");
+      if (hp) {
+        hp.textContent = u.has_plan ? `Gói: ${u.plan_code}` : "Chưa có gói";
+        hp.className = u.has_plan ? "badge badge-ACTIVE" : "badge";
+      }
+      if (hb) hb.textContent = `Ví: ${formatVnd(data.wallet.balance_vnd)}`;
+      if (ht) {
+        ht.textContent = data.user.telegram_linked
+          ? `@${data.user.telegram_username || "Telegram"}`
+          : "Chưa liên kết TG";
+        ht.className = data.user.telegram_linked ? "badge badge-ACTIVE" : "badge badge-yellow";
+      }
+
       if (u.has_plan && u.metrics) {
         const m = u.metrics;
         document.getElementById("kpi-reqs").textContent = formatNum(m.api_requests);
@@ -253,6 +269,37 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  function showVietQrBox(o) {
+    const box = document.getElementById("vietqr-box");
+    box.classList.remove("hidden");
+    const memo = o.transfer_content || o.reference_code;
+    box.innerHTML = `
+      <div class="alert alert-info">
+        <div class="flex-between mb-1">
+          <span><strong>Ngân hàng ${escapeHtml(o.bank_id)}</strong> · STK: <code class="mono">${escapeHtml(o.account_number)}</code> (${escapeHtml(o.account_name)})</span>
+          <span class="badge badge-ACTIVE">${formatVnd(o.amount_vnd)}</span>
+        </div>
+        <div class="mb-1"><strong>Nội dung chuyển khoản (từ Ví điện tử / Ngân hàng):</strong></div>
+        <div class="flex-row mb-2">
+          <code class="mono" style="padding:6px 10px;border-radius:7px;background:var(--bg);border:1px solid var(--border-strong);">${escapeHtml(memo)}</code>
+          <button type="button" class="btn btn-sm" id="copy-vietqr-memo-btn">Copy nội dung</button>
+        </div>
+        <div class="subtle mb-1">Hết hạn đơn: ${escapeHtml(o.expires_at_vn)} · Nhấn "Kiểm tra giao dịch" sau khi chuyển khoản xong.</div>
+        <div class="mt-1"><img src="${escapeHtml(o.vietqr_url)}" alt="VietQR" style="max-width:190px;border-radius:10px;background:#fff;padding:6px;" /></div>
+      </div>`;
+    const copyMemoBtn = document.getElementById("copy-vietqr-memo-btn");
+    if (copyMemoBtn) {
+      copyMemoBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(memo);
+          toast(`Đã sao chép nội dung CK: ${memo}`);
+        } catch {
+          toast("Sao chép: " + memo);
+        }
+      });
+    }
+  }
+
   // Billing Catalog & VietQR
   async function loadBillingCatalog() {
     try {
@@ -262,11 +309,24 @@ document.addEventListener("DOMContentLoaded", () => {
         .filter((p) => p.code !== "FREE")
         .map(
           (p) => `
-        <div class="card">
-          <strong>${escapeHtml(p.name)}</strong>
-          <div class="kpi-val text-accent">${formatVnd(p.price_vnd)}</div>
-          <div class="subtle">${p.storage_mb} MB · ${formatNum(p.rows_read_limit)} đọc · ${formatNum(p.rows_written_limit)} ghi · ${p.max_databases} DB · ${p.duration_days} ngày</div>
-          <button type="button" class="btn btn-primary btn-sm mt-2" data-buy-plan="${escapeHtml(p.code)}" style="width:100%;">Chọn gói ${escapeHtml(p.name)}</button>
+        <div class="card plan-card">
+          <div>
+            <div class="flex-between">
+              <strong>${escapeHtml(p.name)}</strong>
+              <span class="subtle">${p.duration_days} ngày</span>
+            </div>
+            <div class="kpi-val text-accent" style="margin:6px 0 10px;">${formatVnd(p.price_vnd)}</div>
+            <ul class="plan-specs">
+              <li><span>Dung lượng</span><strong>${p.storage_mb >= 1024 ? (p.storage_mb / 1024).toFixed(1) + " GB" : p.storage_mb + " MB"}</strong></li>
+              <li><span>Dòng đọc</span><strong>${formatNum(p.rows_read_limit)}</strong></li>
+              <li><span>Dòng ghi</span><strong>${formatNum(p.rows_written_limit)}</strong></li>
+              <li><span>Database / Token</span><strong>${p.max_databases} / ${p.max_tokens}</strong></li>
+            </ul>
+          </div>
+          <div style="display:grid;gap:6px;">
+            <button type="button" class="btn btn-primary btn-sm" data-buy-plan="${escapeHtml(p.code)}" style="width:100%;">Mua bằng số dư</button>
+            <button type="button" class="btn btn-sm" data-qr-plan="${escapeHtml(p.code)}" data-qr-price="${p.price_vnd}" style="width:100%;">Tạo QR mua gói</button>
+          </div>
         </div>`
         )
         .join("");
@@ -283,6 +343,24 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             toast(`Kích hoạt gói ${code} thành công! Mã /up: ${res.restore_code.code}`);
             await loadOverview();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      });
+
+      plansGrid.querySelectorAll("[data-qr-plan]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const code = btn.getAttribute("data-qr-plan");
+          const price = Number(btn.getAttribute("data-qr-price") || 0);
+          try {
+            const res = await apiFetch("/api/v1/billing/topup", {
+              method: "POST",
+              body: JSON.stringify({ amount_vnd: price, plan_code: code }),
+            });
+            showVietQrBox(res.order);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+            toast(`Đã tạo mã QR mua gói ${code} (${res.order.transfer_content}).`);
           } catch (err) {
             toast(err.message, true);
           }
@@ -328,16 +406,7 @@ document.addEventListener("DOMContentLoaded", () => {
         method: "POST",
         body: JSON.stringify({ amount_vnd: Number(document.getElementById("topup-amount").value) }),
       });
-      const o = res.order;
-      const box = document.getElementById("vietqr-box");
-      box.classList.remove("hidden");
-      box.innerHTML = `
-        <div class="alert alert-info">
-          <div><strong>Nội dung CK:</strong> <code class="mono">${escapeHtml(o.reference_code)}</code></div>
-          <div><strong>Số tiền:</strong> ${formatVnd(o.amount_vnd)} · <strong>Hết hạn:</strong> ${escapeHtml(o.expires_at_vn)}</div>
-          <div><strong>STK:</strong> ${escapeHtml(o.account_number)} (${escapeHtml(o.account_name)})</div>
-          <div class="mt-1"><img src="${escapeHtml(o.vietqr_url)}" alt="VietQR" style="max-width:200px;border-radius:10px;background:#fff;padding:6px;" /></div>
-        </div>`;
+      showVietQrBox(res.order);
       toast("Đã tạo đơn nạp VietQR.");
     } catch (err) {
       toast(err.message, true);

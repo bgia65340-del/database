@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from decimal import Decimal, InvalidOperation
 import io
 import json
 import logging
-from typing import Any, Callable, Coroutine, Dict, List, Optional
+import re
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -36,6 +38,152 @@ from app.services.security_audit import SecurityAuditService
 from app.services.turso_platform import TursoPlatformService
 
 logger = logging.getLogger("datarin.billing")
+
+
+def parse_int_vnd(raw: Any) -> int:
+    """Safely convert ACB / VN Bank JSON numeric or string amounts to exact integer VND without floats."""
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip().replace(",", "").replace(" ", "")
+    if not s:
+        return 0
+    try:
+        dec = Decimal(s)
+        return int(dec)
+    except (InvalidOperation, ValueError):
+        return 0
+
+
+def parse_and_normalize_bank_transactions(payload: Any) -> List[Dict[str, Any]]:
+    """Parse & normalize ACB standard JSON (`{"success": true, "data": [...]}`) and VN Bank APIs.
+
+    Strictly enforces:
+    - `success` must not be False
+    - `type` must be incoming (`IN` / `CREDIT` / `+`), rejecting `OUT` / `DEBIT` transfers!
+    - Supports `transaction_id` (ACB standard), `id`, `reference_number`, `tid`, `transactionID`
+    - Exact integer VND amounts (zero floating-point drift)
+    """
+    if isinstance(payload, dict):
+        if "success" in payload and payload["success"] is False:
+            return []
+        if str(payload.get("status", "")).strip().lower() in {"error", "false", "failed"}:
+            return []
+        raw_list = (
+            (payload.get("data") if isinstance(payload.get("data"), list) else None)
+            or payload.get("transactions")
+            or (payload.get("data", {}).get("records") if isinstance(payload.get("data"), dict) else None)
+            or payload.get("results")
+            or []
+        )
+    elif isinstance(payload, list):
+        raw_list = payload
+    else:
+        return []
+
+    normalized: List[Dict[str, Any]] = []
+    for tx in raw_list:
+        if not isinstance(tx, dict):
+            continue
+
+        # 1. Direction check: ACB uses `"type": "IN"` vs `"type": "OUT"`
+        tx_type = str(
+            tx.get("type")
+            or tx.get("transferType")
+            or tx.get("direction")
+            or tx.get("dorc")
+            or ""
+        ).strip().upper()
+        if tx_type:
+            if tx_type in {"OUT", "DEBIT", "D", "-", "OUTGOING", "WITHDRAW"}:
+                continue
+            if tx_type not in {"IN", "CREDIT", "C", "+", "INCOMING", "DEPOSIT"}:
+                continue
+
+        # SePay/Casso fallback: skip pure outgoing rows
+        amt_out = parse_int_vnd(tx.get("amount_out"))
+        amt_in_explicit = parse_int_vnd(tx.get("amount_in"))
+        if amt_out > 0 and amt_in_explicit <= 0 and not tx_type:
+            continue
+
+        # 2. Integer VND amount extraction
+        raw_amt = (
+            tx.get("amount_in")
+            if amt_in_explicit > 0
+            else (tx.get("amount") if tx.get("amount") is not None else tx.get("creditAmount"))
+        )
+        amount_vnd = parse_int_vnd(raw_amt)
+        if amount_vnd <= 0:
+            continue
+
+        # 3. Transaction ID extraction (`transaction_id` first for ACB JSON!)
+        raw_tid = (
+            tx.get("transaction_id")
+            if tx.get("transaction_id") not in (None, "")
+            else (
+                tx.get("id")
+                or tx.get("reference_number")
+                or tx.get("tid")
+                or tx.get("transactionID")
+                or ""
+            )
+        )
+        ext_id = str(raw_tid).strip()
+        if not ext_id:
+            continue
+
+        # 4. Description extraction (handles E-wallets MoMo/ZaloPay/Viettel/ShopeePay & NAPAS -> ACB)
+        desc = str(
+            tx.get("description")
+            or tx.get("transaction_content")
+            or tx.get("content")
+            or tx.get("addDescription")
+            or ""
+        ).strip()
+        if not desc:
+            continue
+
+        normalized.append(
+            {
+                "external_tx_id": ext_id,
+                "amount_vnd": amount_vnd,
+                "type": tx_type or "IN",
+                "description": desc,
+                "date": str(tx.get("date") or tx.get("transactionDate") or ""),
+                "balance": parse_int_vnd(tx.get("balance")) if tx.get("balance") is not None else None,
+            }
+        )
+    return normalized
+
+
+def description_matches_order_reference(description: str, reference_code: str) -> bool:
+    """Match purchase/top-up order codes inside ACB descriptions from E-Wallets & Interbank NAPAS.
+
+    Examples matched accurately:
+    - `"DONATE ID 4004 GD 6088BIDVE2EF49JU 290326-23:48:10"` with ref `"ID 4004"` (rejects `"ID 400"` / `"ID 40049"`)
+    - `"MUA STANDARD DRN8K4M2P9A GD 6088BIDVE2EF49JU 290326-23:48:10"`
+    - `"MOMO998123456-MUA DO DRN 8K4M2P9A"` (E-wallet/user inserted space or hyphen)
+    - `"ZLP_290326_DRN8K4M2P9A_CHUYENTIEN"` or `"IBFTDRN8K4M2P9AGD6088TPBV..."` (NAPAS stripped spaces)
+    """
+    desc_up = re.sub(r"\s+", " ", (description or "").strip().upper())
+    ref_up = re.sub(r"\s+", " ", (reference_code or "").strip().upper())
+    if not desc_up or not ref_up:
+        return False
+
+    # 1. Exact alphanumeric-token boundary match (works for both `"ID 4004"` and `"DRN8K4M2P9A"`)
+    boundary_pat = rf"(?<![A-Z0-9]){re.escape(ref_up)}(?![A-Z0-9])"
+    if re.search(boundary_pat, desc_up):
+        return True
+
+    # 2. E-wallet / NAPAS space-stripped or separator-inserted fallback ONLY for high-entropy DRN codes (>= 9 alnum chars)
+    alnum_ref = re.sub(r"[^A-Z0-9]", "", ref_up)
+    if len(alnum_ref) >= 9 and alnum_ref.startswith("DRN"):
+        alnum_desc = re.sub(r"[^A-Z0-9]", "", desc_up)
+        if alnum_ref in alnum_desc:
+            return True
+
+    return False
 
 
 class BillingService:
@@ -111,16 +259,23 @@ class BillingService:
             )
         return res.to_dicts()
 
-    def build_vietqr(self, amount_vnd: int, reference_code: str) -> Dict[str, str]:
-        bank_id = self.settings.bank_id or "970422"
+    def build_vietqr(
+        self,
+        amount_vnd: int,
+        reference_code: str,
+        *,
+        transfer_memo: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        bank_id = (self.settings.bank_id or "ACB").strip() or "ACB"
         acct_no = self.settings.bank_account_number or "0000000000"
         acct_name = self.settings.bank_account_name or "DATARIN CLOUD"
+        memo = (transfer_memo or f"MUA GOI {reference_code}").strip()
         qr_url = (
             f"https://img.vietqr.io/image/{quote(bank_id)}-{quote(acct_no)}-compact2.png"
-            f"?amount={int(amount_vnd)}&addInfo={quote(reference_code)}&accountName={quote(acct_name)}"
+            f"?amount={int(amount_vnd)}&addInfo={quote(memo)}&accountName={quote(acct_name)}"
         )
         # Generate local SVG QR payload fallback so QR renders even offline/blocked CDN
-        qr_text = f"VIETQR|{bank_id}|{acct_no}|{int(amount_vnd)}|{reference_code}"
+        qr_text = f"VIETQR|{bank_id}|{acct_no}|{int(amount_vnd)}|{memo}"
         img = qrcode.make(qr_text, image_factory=qrcode.image.svg.SvgPathImage)
         buf = io.BytesIO()
         img.save(buf)
@@ -130,13 +285,32 @@ class BillingService:
             "account_number": acct_no,
             "account_name": acct_name,
             "reference_code": reference_code,
+            "transfer_content": memo,
             "amount_vnd": int(amount_vnd),
             "vietqr_url": qr_url,
             "fallback_qr_svg_data_uri": f"data:image/svg+xml;base64,{svg_b64}",
         }
 
-    async def create_topup_order(self, *, user_id: str, amount_vnd: int) -> Dict[str, Any]:
+    async def create_topup_order(
+        self,
+        *,
+        user_id: str,
+        amount_vnd: int,
+        plan_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
         amt = int(amount_vnd)
+        clean_plan: Optional[str] = None
+        if plan_code and plan_code.strip():
+            cand = plan_code.strip().upper()
+            p_res = await self.db.billing_db.execute(
+                "SELECT code, price_vnd FROM plans WHERE code = ? AND is_active = 1 LIMIT 1", [cand]
+            )
+            prow = p_res.first_dict()
+            if prow and prow["code"] != "FREE":
+                clean_plan = prow["code"]
+                if amt <= 0:
+                    amt = int(prow["price_vnd"])
+
         if amt < 2_000 or amt > 50_000_000:
             raise DatarinError(
                 ErrorCode.INVALID_REQUEST,
@@ -146,22 +320,24 @@ class BillingService:
 
         oid = generate_short_id("ord")
         ref = generate_human_code(prefix="DRN", length=8)
+        memo = f"MUA {clean_plan} {ref}" if clean_plan else f"NAP VI {ref}"
         now = utc_now_iso()
         expires = utc_after_iso(minutes=30)
-        qr = self.build_vietqr(amt, ref)
+        qr = self.build_vietqr(amt, ref, transfer_memo=memo)
 
         await self.db.billing_db.execute(
             """
             INSERT INTO orders (
-                id, user_id, order_type, reference_code, subtotal_vnd, discount_vnd,
+                id, user_id, order_type, reference_code, plan_code, subtotal_vnd, discount_vnd,
                 amount_vnd, status, vietqr_url, expires_at, created_at
-            ) VALUES (?, ?, 'TOPUP', ?, ?, 0, ?, 'PENDING', ?, ?, ?)
+            ) VALUES (?, ?, 'TOPUP', ?, ?, ?, 0, ?, 'PENDING', ?, ?, ?)
             """,
-            [oid, user_id, ref, amt, amt, qr["vietqr_url"], expires, now],
+            [oid, user_id, ref, clean_plan, amt, amt, qr["vietqr_url"], expires, now],
         )
         return {
             "order_id": oid,
             "order_type": "TOPUP",
+            "plan_code": clean_plan,
             "status": "PENDING",
             "expires_at": expires,
             "expires_at_vn": format_vn(expires),
@@ -272,19 +448,34 @@ class BillingService:
                 read_only=False,
             )
 
+        # Optional auto-purchase if order was created for a specific plan (`MUA BASIC DRN...`)
+        auto_purchased_plan: Optional[str] = None
+        target_plan = order.get("plan_code")
+        if target_plan:
+            try:
+                p_res = await self.purchase_plan(user_id=user_id, plan_code=target_plan, action="PURCHASE")
+                if p_res.get("ok"):
+                    auto_purchased_plan = target_plan
+                    w_now = await self.get_wallet(user_id)
+                    bal_after = int(w_now["balance_vnd"])
+            except DatarinError:
+                # Wallet remains safely credited even if Telegram wasn't linked yet
+                pass
+
         # Notify user on Telegram if linked
         if self._notify_telegram:
             u_res = await self.db.auth_db.execute("SELECT telegram_id FROM users WHERE id = ?", [user_id])
             tg_id = u_res.rows[0][0] if u_res.rows else None
             if tg_id:
                 try:
+                    plan_line = f"\n• Đã tự động kích hoạt gói: {auto_purchased_plan}" if auto_purchased_plan else ""
                     await self._notify_telegram(
                         str(tg_id),
                         (
-                            f"✅ Nạp tiền thành công!\n"
+                            f"Nạp tiền thành công!\n"
                             f"• Mã đơn: {ref}\n"
-                            f"• Số tiền: +{amt:,}đ\n"
-                            f"• Số dư mới: {bal_after:,}đ"
+                            f"• Số tiền nhận: +{amt:,}đ\n"
+                            f"• Số dư hiện tại: {bal_after:,}đ{plan_line}"
                         ),
                     )
                 except Exception:
@@ -296,20 +487,11 @@ class BillingService:
             "transaction_id": tx_id,
             "credited_vnd": amt,
             "balance_vnd": bal_after,
+            "auto_purchased_plan": auto_purchased_plan,
         }
 
-    async def poll_bank_api_for_pending_orders(self) -> Dict[str, int]:
-        """Backend polling adapter for Vietnamese bank transaction APIs (SePay/Casso/Web2M/custom)."""
-        bank_url = self.settings.bank_api_url
-        bank_tok = self.settings.bank_api_token
-        if not bank_url or not bank_tok or bank_tok.startswith("CHANGE_ME"):
-            return {"checked": 0, "matched": 0}
-
-        if not bank_url.startswith("https://"):
-            logger.warning("Refusing non-HTTPS BANK_API_URL.")
-            return {"checked": 0, "matched": 0}
-
-        # Mark expired pending orders first
+    async def reconcile_bank_payload_for_pending_orders(self, payload: Any) -> Dict[str, int]:
+        """Reconcile a parsed ACB / VN Bank JSON payload against pending TOPUP orders."""
         now = utc_now_iso()
         await self.db.billing_db.execute(
             "UPDATE orders SET status = 'EXPIRED' WHERE status = 'PENDING' AND expires_at <= ?",
@@ -320,70 +502,70 @@ class BillingService:
             "SELECT * FROM orders WHERE status = 'PENDING' AND order_type = 'TOPUP'"
         )
         pending = pending_res.to_dicts()
-        if not pending:
-            return {"checked": 0, "matched": 0}
-
-        try:
-            resp = await self.http_pool.client.get(
-                bank_url,
-                headers={"Authorization": f"Bearer {bank_tok}", "Accept": "application/json"},
-                timeout=12.0,
-            )
-            if resp.status_code != 200:
-                logger.warning("Bank API returned HTTP %s", resp.status_code)
-                return {"checked": len(pending), "matched": 0}
-            payload = resp.json()
-        except httpx.HTTPError as exc:
-            logger.warning("Bank API poll failed: %s", type(exc).__name__)
-            return {"checked": len(pending), "matched": 0}
-
-        # Normalize common VN Bank API list structures
-        tx_list = (
-            payload.get("transactions")
-            or payload.get("data", {}).get("records")
-            or (payload.get("data") if isinstance(payload.get("data"), list) else None)
-            or (payload if isinstance(payload, list) else [])
-        )
+        tx_list = parse_and_normalize_bank_transactions(payload)
+        if not pending or not tx_list:
+            return {"checked": len(pending), "incoming_tx": len(tx_list), "matched": 0}
 
         matched = 0
+        used_ext_ids: set[str] = set()
         for order in pending:
             ref = order["reference_code"].upper()
             for tx in tx_list:
-                desc = str(
-                    tx.get("transaction_content")
-                    or tx.get("description")
-                    or tx.get("content")
-                    or ""
-                ).upper()
-                if ref not in desc:
+                ext_id = tx["external_tx_id"]
+                if ext_id in used_ext_ids:
                     continue
-                amount = int(
-                    tx.get("amount_in")
-                    or tx.get("amount")
-                    or tx.get("creditAmount")
-                    or 0
-                )
-                ext_id = str(
-                    tx.get("id")
-                    or tx.get("reference_number")
-                    or tx.get("tid")
-                    or tx.get("transactionID")
-                    or ""
-                )
-                if amount >= int(order["amount_vnd"]) and ext_id:
+                if not description_matches_order_reference(tx["description"], ref):
+                    continue
+                if tx["amount_vnd"] >= int(order["amount_vnd"]):
                     try:
                         await self.credit_topup_from_verified_bank_tx(
                             reference_code=ref,
                             external_tx_id=ext_id,
-                            received_amount_vnd=amount,
-                            raw_description=desc[:80],
+                            received_amount_vnd=tx["amount_vnd"],
+                            raw_description=tx["description"][:100],
                         )
+                        used_ext_ids.add(ext_id)
                         matched += 1
                     except DatarinError:
                         pass
                     break
 
-        return {"checked": len(pending), "matched": matched}
+        return {"checked": len(pending), "incoming_tx": len(tx_list), "matched": matched}
+
+    async def poll_bank_api_for_pending_orders(self) -> Dict[str, int]:
+        """Backend polling adapter for ACB & Vietnamese bank transaction APIs (`{"success": true, "data": [...]}`)."""
+        bank_url = (self.settings.bank_api_url or "").strip()
+        bank_tok = (self.settings.bank_api_token or "").strip()
+        if not bank_url or "example.com" in bank_url.lower():
+            return {"checked": 0, "incoming_tx": 0, "matched": 0}
+
+        if not bank_url.startswith("https://"):
+            logger.warning("Refusing non-HTTPS BANK_API_URL.")
+            return {"checked": 0, "incoming_tx": 0, "matched": 0}
+
+        # Quick pre-check so we don't hit external Bank API when zero pending orders exist
+        pending_cnt = await self.db.billing_db.execute(
+            "SELECT COUNT(*) FROM orders WHERE status = 'PENDING' AND order_type = 'TOPUP' AND expires_at > ?",
+            [utc_now_iso()],
+        )
+        if not pending_cnt.rows or int(pending_cnt.rows[0][0]) == 0:
+            return {"checked": 0, "incoming_tx": 0, "matched": 0}
+
+        headers: Dict[str, str] = {"Accept": "application/json"}
+        if bank_tok and not bank_tok.startswith("CHANGE_ME"):
+            headers["Authorization"] = f"Bearer {bank_tok}"
+
+        try:
+            resp = await self.http_pool.client.get(bank_url, headers=headers, timeout=12.0)
+            if resp.status_code != 200:
+                logger.warning("Bank API returned HTTP %s", resp.status_code)
+                return {"checked": int(pending_cnt.rows[0][0]), "incoming_tx": 0, "matched": 0}
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Bank API poll failed: %s", type(exc).__name__)
+            return {"checked": int(pending_cnt.rows[0][0]), "incoming_tx": 0, "matched": 0}
+
+        return await self.reconcile_bank_payload_for_pending_orders(payload)
 
     async def validate_coupon(self, code: Optional[str], subtotal_vnd: int) -> Tuple[Optional[str], int]:
         if not code or not code.strip():

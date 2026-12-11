@@ -8,6 +8,7 @@ transported via Telegram Bot API with a signed Manifest file, and indexed in Tur
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -98,6 +99,7 @@ class Settings:
     telegram_bot_api_upload_cap_bytes: int = 50 * 1024 * 1024    # Telegram Bot API sendDocument cap
     telegram_bot_api_download_cap_bytes: int = 20 * 1024 * 1024  # Telegram Bot API getFile cap
     telegram_chunk_pace_seconds: float = 0.0         # Optional inter-chunk pacing in prod (auto-handles 429)
+    telegram_antispam_seconds: float = 1.0           # Global & per-user 1s chat cooldown across all Telegram users
 
     # Business config
     free_plan_enabled: bool = True
@@ -126,8 +128,13 @@ class Settings:
             object.__setattr__(self, "backup_chunk_size_bytes", max_part)
         if self.backup_retention_hours < 72:
             object.__setattr__(self, "backup_retention_hours", 72)
-        clean_bot = (self.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
+        clean_bot = (self.telegram_bot_username or "DatarinCloudBot").strip().strip("'\"").lstrip("@")
         object.__setattr__(self, "telegram_bot_username", clean_bot or "DatarinCloudBot")
+        raw_tok = (self.telegram_bot_token or "").strip().strip("'\"")
+        raw_tok = re.sub(r"^bot(?=\d+:)", "", raw_tok, flags=re.IGNORECASE)
+        object.__setattr__(self, "telegram_bot_token", raw_tok)
+        if self.telegram_antispam_seconds < 0:
+            object.__setattr__(self, "telegram_antispam_seconds", 0.0)
 
     @property
     def has_real_telegram_bot(self) -> bool:
@@ -173,6 +180,7 @@ class Settings:
             self.telegram_bot_token,
             self.telegram_webhook_secret,
             self.bank_api_token,
+            self.bank_api_url,
             self.turnstile_secret_key,
             self.origin_auth_secret,
             self.scheduler_secret,
@@ -195,7 +203,12 @@ def load_settings() -> Settings:
             return ""
         return secrets.token_urlsafe(32)
 
-    public_base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+    raw_public = (
+        os.getenv("PUBLIC_BASE_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        or "http://127.0.0.1:8000"
+    )
+    public_base = raw_public.rstrip("/")
     db_api_base = os.getenv("DATABASE_API_BASE_URL", public_base).rstrip("/")
     cors_origins = _list_env("CORS_ALLOWED_ORIGINS", [public_base, db_api_base])
 
@@ -234,7 +247,7 @@ def load_settings() -> Settings:
         bank_api_token=os.getenv("BANK_API_TOKEN", "").strip(),
         bank_account_number=os.getenv("BANK_ACCOUNT_NUMBER", "").strip(),
         bank_account_name=os.getenv("BANK_ACCOUNT_NAME", "").strip(),
-        bank_id=os.getenv("BANK_ID", "970422").strip(),
+        bank_id=os.getenv("BANK_ID", "ACB").strip() or "ACB",
         turnstile_site_key=os.getenv("TURNSTILE_SITE_KEY", "").strip(),
         turnstile_secret_key=os.getenv("TURNSTILE_SECRET_KEY", "").strip(),
         origin_auth_secret=os.getenv("ORIGIN_AUTH_SECRET", "").strip(),
@@ -244,6 +257,7 @@ def load_settings() -> Settings:
         backup_retention_hours=max(72, _int_env("BACKUP_RETENTION_HOURS", 72)),
         backup_chunk_size_bytes=safe_chunk_bytes,
         telegram_chunk_pace_seconds=float(os.getenv("TELEGRAM_CHUNK_PACE_SECONDS", "0.35" if app_env == "production" else "0.0")),
+        telegram_antispam_seconds=max(0.0, float(os.getenv("TELEGRAM_ANTISPAM_SECONDS", "1.0"))),
         free_plan_enabled=_bool_env("FREE_PLAN_ENABLED", default=True),
         free_plan_storage_mb=_int_env("FREE_PLAN_STORAGE_MB", 36),
         free_plan_duration_days=_int_env("FREE_PLAN_DURATION_DAYS", 7),

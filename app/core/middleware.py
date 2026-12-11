@@ -21,6 +21,7 @@ FORBIDDEN_TOKEN_QUERY_PARAMS = {"token", "api_token", "api_key", "database_token
 ORIGIN_BYPASS_ALLOWED_PATHS = {
     "/api/v1/health",
     "/api/v1/telegram/webhook",
+    "/api/v1/billing/bank-webhook",
 }
 
 

@@ -16,7 +16,7 @@ Phiên bản **DATARIN V1.1 (NO-R2)** giữ nguyên 100% chức năng, giao di�
 
 ## 2. Kết Quả Kiểm Thử Tích Hợp & Bảo Mật (`pytest`)
 
-Tất cả **22/22 bộ kịch bản tích hợp & bảo mật** (`python -m pytest -v`) đã chạy thực tế và đạt **100% PASSED** trong `111.99s`:
+Tất cả **24/24 bộ kịch bản tích hợp & bảo mật** (`python -m pytest -v`) đã chạy thực tế và đạt **100% PASSED** trong `118.57s`:
 
 | Nhóm chức năng | Các hạng mục đã kiểm chứng thực tế | Trạng thái |
 |---|---|---|

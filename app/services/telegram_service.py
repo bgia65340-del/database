@@ -14,16 +14,20 @@ Real Telegram Bot API limits strictly enforced:
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
+import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
 from app.config import Settings
-from app.core.crypto import constant_time_equals, generate_short_id
+from app.core.crypto import constant_time_equals, generate_short_id, hmac_sha256_hex
 from app.core.http_client import SharedHTTPClient
 from app.core.timezone import format_vn
 from app.db.manager import DatabaseManager
@@ -72,42 +76,101 @@ class TelegramService:
         self.mock_fail_next_downloads: int = 0
         self._resolved_bot_username: str = (settings.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
         self._dev_poll_task: Optional[asyncio.Task] = None
+        self.transport_mode: str = "MOCK_LOCAL" if not settings.has_real_telegram_bot else "INIT"
+
+        # 1-second global & per-user anti-spam state + duplicate update_id guard
+        self._seen_update_ids: deque[int] = deque(maxlen=512)
+        self._last_global_chat_mono: float = -9999.0
+        self._last_user_chat_mono: Dict[str, float] = {}
 
     @property
     def bot_username(self) -> str:
         return (self._resolved_bot_username or self.settings.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
 
+    @property
+    def effective_webhook_secret(self) -> str:
+        """Return a Telegram-compliant [A-Za-z0-9_-]{1,256} webhook secret_token.
+
+        Prevents 400 Bad Request on setWebhook (when secret contains special chars like +/=!)
+        and prevents 403 rejection when TELEGRAM_WEBHOOK_SECRET was left blank on Render.
+        """
+        raw = (self.settings.telegram_webhook_secret or "").strip()
+        if raw and not raw.startswith("CHANGE_ME") and re.match(r"^[A-Za-z0-9_\-]{8,256}$", raw):
+            return raw
+        key_seed = self.settings.token_hash_secret or self.settings.session_secret or self.settings.telegram_bot_token or "datarin"
+        return hmac_sha256_hex(key_seed, raw or "datarin-telegram-webhook-v1")[:48]
+
+    def _has_real_public_https_url(self) -> bool:
+        base = (self.settings.public_base_url or "").strip()
+        if not base.lower().startswith("https://"):
+            return False
+        host = (urlparse(base).hostname or "").lower()
+        if not host or host in {"localhost", "127.0.0.1", "0.0.0.0", "example.com", "your-domain.com"}:
+            return False
+        if host.endswith((".example.com", ".local", ".test", ".invalid")):
+            return False
+        return True
+
     async def startup_sync(self) -> None:
-        """Resolve real bot username via getMe if token is set; run lightweight dev-only poller on localhost."""
-        if not self.settings.has_real_telegram_bot:
+        """Auto-verify bot via getMe, auto-register HTTPS setWebhook on Render, or fall back to local getUpdates."""
+        if not self.settings.has_real_telegram_bot or self.settings.is_testing:
             return
         try:
             resp = await self.http_pool.client.get(self._bot_api_url("getMe"), timeout=8.0)
-            if resp.status_code == 200:
+            if resp.status_code == 200 and resp.json().get("ok"):
                 uname = (resp.json().get("result", {}).get("username") or "").strip().lstrip("@")
                 if uname:
                     self._resolved_bot_username = uname
                     logger.info("Telegram bot verified via getMe: @%s", uname)
+            else:
+                logger.error("Telegram getMe rejected token (HTTP %s). Verify TELEGRAM_BOT_TOKEN!", resp.status_code)
+                self.transport_mode = "INVALID_TOKEN"
+                return
         except Exception as exc:
             logger.warning("Telegram getMe lookup failed: %s", type(exc).__name__)
 
-        # In local development ONLY (never on Render production / pytest), run getUpdates so real bots respond locally!
-        if self.settings.app_env.lower() == "development":
-            self._dev_poll_task = asyncio.create_task(self._dev_poll_loop())
+        # Auto-register HTTPS webhook on Render / public domain with matching secret_token!
+        if self._has_real_public_https_url():
+            wh_url = f"{self.settings.public_base_url.rstrip('/')}/api/v1/telegram/webhook"
+            try:
+                wh_resp = await self.http_pool.client.post(
+                    self._bot_api_url("setWebhook"),
+                    json={
+                        "url": wh_url,
+                        "secret_token": self.effective_webhook_secret,
+                        "allowed_updates": ["message", "edited_message"],
+                        "drop_pending_updates": False,
+                    },
+                    timeout=10.0,
+                )
+                if wh_resp.status_code == 200 and wh_resp.json().get("ok"):
+                    self.transport_mode = "WEBHOOK_ACTIVE"
+                    logger.info("Telegram setWebhook registered cleanly -> %s", wh_url)
+                    return
+                logger.warning("Telegram setWebhook returned HTTP %s; falling back to getUpdates poller.", wh_resp.status_code)
+            except Exception as exc:
+                logger.warning("Telegram setWebhook failed (%s); falling back to getUpdates poller.", type(exc).__name__)
+
+        # Localhost / non-HTTPS fallback (works even if APP_ENV=production was copied from .env.example!)
+        self.transport_mode = "LONG_POLLING_ACTIVE"
+        self._dev_poll_task = asyncio.create_task(self._dev_poll_loop())
 
     async def _dev_poll_loop(self) -> None:
         offset = 0
         try:
-            # Clear any stale webhook in local dev so getUpdates works without 409 Conflict
-            await self.http_pool.client.post(self._bot_api_url("deleteWebhook"), timeout=8.0)
+            await self.http_pool.client.post(
+                self._bot_api_url("deleteWebhook"),
+                json={"drop_pending_updates": False},
+                timeout=8.0,
+            )
         except Exception:
             pass
         while True:
             try:
                 resp = await self.http_pool.client.get(
                     self._bot_api_url("getUpdates"),
-                    params={"offset": offset, "timeout": 15, "allowed_updates": '["message","edited_message"]'},
-                    timeout=25.0,
+                    params={"offset": offset, "timeout": 12, "allowed_updates": '["message","edited_message"]'},
+                    timeout=22.0,
                 )
                 if resp.status_code == 200:
                     updates = resp.json().get("result") or []
@@ -116,12 +179,15 @@ class TelegramService:
                         if uid >= offset:
                             offset = uid + 1
                         await self.handle_webhook_update(upd)
+                elif resp.status_code == 409:
+                    # Another instance or webhook active; pause briefly
+                    await asyncio.sleep(5.0)
                 else:
                     await asyncio.sleep(3.0)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.warning("Telegram dev poller retry: %s", type(exc).__name__)
+                logger.warning("Telegram poller retry: %s", type(exc).__name__)
                 await asyncio.sleep(3.0)
 
     async def shutdown_cleanup(self) -> None:
@@ -159,12 +225,22 @@ class TelegramService:
         self._mock_files.clear()
 
     def verify_webhook_secret(self, header_secret: Optional[str]) -> None:
-        expected = self.settings.telegram_webhook_secret
-        if not expected:
-            if self.settings.is_production:
-                raise DatarinError(ErrorCode.ACCESS_DENIED, "Telegram webhook secret is not configured.", 403)
+        raw_cfg = (self.settings.telegram_webhook_secret or "").strip()
+        if self.settings.is_testing:
+            if not raw_cfg:
+                return
+            if not header_secret or not constant_time_equals(header_secret, raw_cfg):
+                raise DatarinError(ErrorCode.ACCESS_DENIED, "Invalid Telegram webhook secret token.", 403)
             return
-        if not header_secret or not constant_time_equals(header_secret, expected):
+
+        eff = self.effective_webhook_secret
+        if not header_secret:
+            if self.settings.is_production or (raw_cfg and not raw_cfg.startswith("CHANGE_ME")):
+                raise DatarinError(ErrorCode.ACCESS_DENIED, "Missing Telegram webhook secret token.", 403)
+            return
+        ok_eff = constant_time_equals(header_secret, eff)
+        ok_raw = bool(raw_cfg and not raw_cfg.startswith("CHANGE_ME") and constant_time_equals(header_secret, raw_cfg))
+        if not (ok_eff or ok_raw):
             raise DatarinError(ErrorCode.ACCESS_DENIED, "Invalid Telegram webhook secret token.", 403)
 
     def _bot_api_url(self, method: str) -> str:
@@ -175,28 +251,39 @@ class TelegramService:
             self.test_outbox.append({"type": "message", "chat_id": str(chat_id), "text": text})
             return True
 
-        if not self.settings.telegram_bot_token or self.settings.telegram_bot_token.startswith("CHANGE_ME"):
+        if not self.settings.has_real_telegram_bot:
             logger.warning("Telegram bot token missing; skipping send_message.")
             return False
 
+        cid_str = str(chat_id).strip()
+        cid_val: Any = int(cid_str) if cid_str.lstrip("-").isdigit() else cid_str
         for attempt in range(1, 4):
             try:
                 resp = await self.http_pool.client.post(
                     self._bot_api_url("sendMessage"),
-                    json={"chat_id": str(chat_id), "text": text[:4000], "disable_web_page_preview": True},
+                    json={
+                        "chat_id": cid_val,
+                        "text": (text or "")[:4000],
+                        "link_preview_options": {"is_disabled": True},
+                    },
                     timeout=12.0,
                 )
-                if resp.status_code == 200:
+                if resp.status_code == 200 and resp.json().get("ok"):
                     return True
                 if resp.status_code == 429:
                     retry_after = float(resp.json().get("parameters", {}).get("retry_after", 2))
                     await asyncio.sleep(min(retry_after, 10.0))
                     continue
-                logger.warning("Telegram sendMessage HTTP %s", resp.status_code)
+                desc = ""
+                try:
+                    desc = str(resp.json().get("description") or "")[:120]
+                except Exception:
+                    pass
+                logger.warning("Telegram sendMessage HTTP %s (%s)", resp.status_code, desc)
                 return False
             except httpx.HTTPError as exc:
                 logger.warning("Telegram sendMessage retry=%s error=%s", attempt, type(exc).__name__)
-                await asyncio.sleep(min(2.0 * attempt, 5.0))
+                await asyncio.sleep(min(1.5 * attempt, 4.0))
         return False
 
     async def send_document(
@@ -411,19 +498,51 @@ class TelegramService:
         )
         return res.first_dict()
 
+    def _allow_chat_antispam(self, tg_id: str) -> bool:
+        """Global & per-user 1.0s anti-spam gate: accepts chats spaced >= 1s apart across all users."""
+        interval = float(self.settings.telegram_antispam_seconds or 0.0)
+        if interval <= 0.0:
+            return True
+        now_mono = time.monotonic()
+        if (now_mono - self._last_global_chat_mono) < interval:
+            return False
+        last_u = self._last_user_chat_mono.get(tg_id, -9999.0)
+        if (now_mono - last_u) < interval:
+            return False
+        self._last_global_chat_mono = now_mono
+        if len(self._last_user_chat_mono) >= 4096:
+            # Drop oldest half to keep memory strictly bounded on Render Free
+            keys = list(self._last_user_chat_mono.keys())[:2048]
+            for k in keys:
+                self._last_user_chat_mono.pop(k, None)
+        self._last_user_chat_mono[tg_id] = now_mono
+        return True
+
     async def handle_webhook_update(self, update: Dict[str, Any]) -> Dict[str, Any]:
+        upd_id = update.get("update_id")
+        if isinstance(upd_id, int):
+            if upd_id in self._seen_update_ids:
+                return {"ok": True, "handled": False, "duplicate": True}
+            self._seen_update_ids.append(upd_id)
+
         msg = update.get("message") or update.get("edited_message")
         if not msg:
             return {"ok": True, "handled": False}
 
         chat = msg.get("chat") or {}
         sender = msg.get("from") or {}
+        if sender.get("is_bot"):
+            return {"ok": True, "handled": False}
         chat_id = str(chat.get("id", ""))
         tg_id = str(sender.get("id", chat_id))
         tg_username = sender.get("username", "") or ""
         text = (msg.get("text") or msg.get("caption") or "").strip()
         if not chat_id or not text:
             return {"ok": True, "handled": False}
+
+        # Enforce 1-second anti-spam across all users before running DB queries or sending replies
+        if not self._allow_chat_antispam(tg_id):
+            return {"ok": True, "handled": False, "rate_limited": True}
 
         parts = text.split()
         cmd = parts[0].split("@")[0].lower()
@@ -446,8 +565,8 @@ class TelegramService:
             logger.error("Telegram command %s error: %s", cmd, type(exc).__name__)
             reply_text = "Đã xảy ra lỗi tạm thời khi xử lý lệnh. Vui lòng thử lại sau giây lát."
 
-        await self.send_message(chat_id, reply_text)
-        return {"ok": True, "handled": True, "command": cmd, "reply": reply_text}
+        sent = await self.send_message(chat_id, reply_text)
+        return {"ok": True, "handled": True, "sent": sent, "command": cmd, "reply": reply_text}
 
     async def _complete_link_reply(self, *, raw_code: str, tg_id: str, tg_username: str) -> str:
         try:

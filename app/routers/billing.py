@@ -16,7 +16,8 @@ router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
 
 
 class TopupOrderBody(BaseModel):
-    amount_vnd: int
+    amount_vnd: int = 0
+    plan_code: Optional[str] = None
 
 
 class ClaimFreeBody(BaseModel):
@@ -69,7 +70,7 @@ async def create_topup(
     container: AppContainer = Depends(get_container),
 ):
     order = await container.billing.create_topup_order(
-        user_id=ctx.user["id"], amount_vnd=body.amount_vnd
+        user_id=ctx.user["id"], amount_vnd=body.amount_vnd, plan_code=body.plan_code
     )
     return {"ok": True, "order": order}
 
@@ -90,21 +91,42 @@ async def trigger_bank_check(
 
 @router.post("/bank-webhook")
 async def bank_webhook(
-    body: BankWebhookBody,
     request: Request,
     container: AppContainer = Depends(get_container),
 ):
-    """Authenticated backend webhook for instant VietQR bank payment notifications."""
+    """Authenticated backend webhook accepting BOTH single-tx payloads AND standard ACB batch JSON (`{"success": true, "data": [...]}`)."""
     expected = container.settings.bank_api_token
     auth_header = request.headers.get("authorization", "")
     provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else request.headers.get("x-bank-token", "")
     if not expected or not provided or not constant_time_equals(provided, expected):
         raise DatarinError(ErrorCode.ACCESS_DENIED, "Invalid bank webhook authentication token.", 403)
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise DatarinError(ErrorCode.INVALID_REQUEST, "JSON giao dịch ngân hàng không hợp lệ.", 400)
+
+    # 1. Standard ACB / Bank batch list payload: {"success": true, "data": [{"transaction_id": "2792", "type": "IN", ...}]}
+    if isinstance(payload, list) or (isinstance(payload, dict) and ("data" in payload or "transactions" in payload)):
+        rec = await container.billing.reconcile_bank_payload_for_pending_orders(payload)
+        return {"ok": True, "mode": "ACB_BATCH_RECONCILE", **rec}
+
+    # 2. Direct single verified transaction webhook payload
+    if not isinstance(payload, dict):
+        raise DatarinError(ErrorCode.INVALID_REQUEST, "Định dạng payload không hợp lệ.", 400)
+    tx_type = str(payload.get("type") or "IN").strip().upper()
+    if tx_type in {"OUT", "DEBIT", "D", "-"}:
+        return {"ok": True, "ignored": True, "reason": "OUTGOING_TRANSACTION"}
+
+    ref_code = str(payload.get("reference_code") or "").strip()
+    ext_id = str(payload.get("external_tx_id") or payload.get("transaction_id") or "").strip()
+    amt = int(payload.get("amount_vnd") if payload.get("amount_vnd") is not None else (payload.get("amount") or 0))
+    desc = str(payload.get("description") or "")
     return await container.billing.credit_topup_from_verified_bank_tx(
-        reference_code=body.reference_code,
-        external_tx_id=body.external_tx_id,
-        received_amount_vnd=body.amount_vnd,
-        raw_description=body.description,
+        reference_code=ref_code,
+        external_tx_id=ext_id,
+        received_amount_vnd=amt,
+        raw_description=desc,
     )
 
 

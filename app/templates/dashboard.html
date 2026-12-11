@@ -9,15 +9,20 @@
 {% block content %}
 <section class="section" style="padding-top:22px;">
   <div class="container">
-    <div class="flex-between mb-2">
-      <div>
-        <h1 style="margin:0;font-size:1.45rem;">Bảng điều khiển khách hàng</h1>
+    <div class="console-header">
+      <div class="console-title-group">
+        <h1>Bảng điều khiển khách hàng</h1>
         <div class="subtle">Múi giờ Việt Nam (UTC+7)</div>
       </div>
-      <button type="button" class="btn btn-sm" id="refresh-dashboard-btn">
-        <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-refresh"></use></svg>
-        <span>Làm mới</span>
-      </button>
+      <div class="console-pills">
+        <span id="header-plan-pill" class="badge">—</span>
+        <span id="header-bal-pill" class="badge">0đ</span>
+        <span id="header-tg-pill" class="badge">Telegram</span>
+        <button type="button" class="btn btn-sm" id="refresh-dashboard-btn">
+          <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-refresh"></use></svg>
+          <span>Làm mới</span>
+        </button>
+      </div>
     </div>
 
     <div id="dash-alerts"></div>
@@ -26,23 +31,35 @@
     <!-- TAB 1: Overview (KPIs live ONLY here — zero repetition across other tabs) -->
     <div id="tab-overview" class="tab-panel active">
       <div class="grid grid-4 mb-2">
-        <div class="card">
-          <div class="subtle">Gói &amp; Thời hạn</div>
+        <div class="card stat-card">
+          <div class="stat-head">
+            <span>Gói &amp; Thời hạn</span>
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
+          </div>
           <div id="kpi-plan" class="kpi-val text-accent">—</div>
           <div id="kpi-expiry" class="subtle">Chưa kích hoạt gói</div>
         </div>
-        <div class="card">
-          <div class="subtle">Số dư ví (VNĐ)</div>
+        <div class="card stat-card">
+          <div class="stat-head">
+            <span>Số dư ví (VNĐ)</span>
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg>
+          </div>
           <div id="kpi-balance" class="kpi-val">0đ</div>
-          <div class="subtle"><a href="#billing" data-jump-tab="billing">+ Nạp VietQR</a></div>
+          <div class="subtle"><a href="#billing" data-jump-tab="billing">+ Nạp VietQR / Mua gói</a></div>
         </div>
-        <div class="card">
-          <div class="subtle">Database / Token</div>
+        <div class="card stat-card">
+          <div class="stat-head">
+            <span>Database / Token</span>
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-db"></use></svg>
+          </div>
           <div id="kpi-dbs" class="kpi-val">0 / 0</div>
           <div id="kpi-tokens" class="subtle">0 API Token</div>
         </div>
-        <div class="card">
-          <div class="subtle">API Requests (Chu kỳ)</div>
+        <div class="card stat-card">
+          <div class="stat-head">
+            <span>API Requests (Chu kỳ)</span>
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-pulse"></use></svg>
+          </div>
           <div id="kpi-reqs" class="kpi-val">0</div>
           <div id="kpi-returned" class="subtle">0 dòng trả về</div>
         </div>
@@ -257,7 +274,7 @@
       <div class="grid grid-2">
         <div class="card">
           <h3 class="card-title">Đổi mật khẩu (Argon2id + Xoay phiên)</h3>
-          <form id="change-pw-form">
+          <form id="change-pw-form" style="max-width:360px;">
             <div class="field"><label>Mật khẩu hiện tại</label><input id="cur-pw" type="password" required /></div>
             <div class="field"><label>Mật khẩu mới</label><input id="new-pw" type="password" required /></div>
             <button type="submit" class="btn btn-primary btn-sm">Cập nhật mật khẩu</button>

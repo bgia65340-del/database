@@ -79,10 +79,6 @@
         <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
         <span data-i18n="nav_home">Trang chủ</span>
       </a>
-      <a href="/#pricing" class="dock-btn" data-dock-pricing>
-        <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-storage"></use></svg>
-        <span data-i18n="nav_pricing">Bảng giá</span>
-      </a>
       <a href="/docs" class="dock-btn {{ 'active' if page == 'docs' else '' }}">
         <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-read"></use></svg>
         <span data-i18n="nav_docs">Tài liệu</span>
@@ -103,13 +99,9 @@
           </a>
         {% endif %}
       {% else %}
-        <a href="/auth" class="dock-btn {{ 'active' if page == 'auth' else '' }}">
+        <a href="/auth" class="dock-btn dock-btn-primary {{ 'active' if page == 'auth' else '' }}">
           <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-lock"></use></svg>
           <span data-i18n="nav_login">Đăng nhập</span>
-        </a>
-        <a href="/auth#register" class="dock-btn dock-btn-primary">
-          <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg>
-          <span data-i18n="nav_register">Bắt đầu</span>
         </a>
       {% endif %}
       {% endblock %}

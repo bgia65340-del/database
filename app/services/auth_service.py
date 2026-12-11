@@ -139,6 +139,7 @@ class AuthService:
         ip_address: str,
         user_agent: str,
         request_id: str,
+        telegram_prelink_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         # Rate limit registrations per IP (fair for shared networks: 10/hour)
         allowed, _, _ = await self.rate_limiter.allow(f"reg:ip:{ip_address}", 10, 3600)
@@ -176,6 +177,41 @@ class AuthService:
             )
 
         now = utc_now_iso()
+        # Optional pre-registration Telegram link binding right inside Register!
+        prelink_row: Optional[Dict[str, Any]] = None
+        bound_tg_id: Optional[str] = None
+        bound_tg_user: Optional[str] = None
+        bound_tg_at: Optional[str] = None
+        if telegram_prelink_code and telegram_prelink_code.strip():
+            clean_code = telegram_prelink_code.strip().upper()
+            if clean_code.startswith("LINK_"):
+                clean_code = clean_code[5:]
+            pre_hash = hmac_sha256_hex(self.settings.token_hash_secret, clean_code)
+            p_res = await self.db.auth_db.execute(
+                """
+                SELECT * FROM telegram_prelinks
+                WHERE code_hash = ? AND consumed_by_user_id IS NULL AND expires_at > ?
+                LIMIT 1
+                """,
+                [pre_hash, now],
+            )
+            cand = p_res.first_dict()
+            if cand and cand.get("verified_at") and cand.get("telegram_id"):
+                dup_tg = await self.db.auth_db.execute(
+                    "SELECT id FROM users WHERE telegram_id = ? LIMIT 1",
+                    [str(cand["telegram_id"])],
+                )
+                if dup_tg.rows:
+                    raise DatarinError(
+                        ErrorCode.CONFLICT,
+                        "Tài khoản Telegram này đã được liên kết với một tài khoản DATARIN khác.",
+                        status_code=409,
+                    )
+                prelink_row = cand
+                bound_tg_id = str(cand["telegram_id"])
+                bound_tg_user = cand.get("telegram_username") or ""
+                bound_tg_at = now
+
         uid = generate_short_id("usr")
         pw_hash = hash_password(password)
         ip_hash = self._hash_identifier(ip_address)
@@ -185,11 +221,30 @@ class AuthService:
             """
             INSERT INTO users (
                 id, email, username, password_hash, role, status, email_verified,
+                telegram_id, telegram_username, telegram_linked_at,
                 register_ip_hash, register_ip_enc, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'USER', 'ACTIVE', 0, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'USER', 'ACTIVE', 0, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [uid, clean_email, clean_user, pw_hash, ip_hash, ip_enc, now, now],
+            [
+                uid,
+                clean_email,
+                clean_user,
+                pw_hash,
+                bound_tg_id,
+                bound_tg_user,
+                bound_tg_at,
+                ip_hash,
+                ip_enc,
+                now,
+                now,
+            ],
         )
+
+        if prelink_row:
+            await self.db.auth_db.execute(
+                "UPDATE telegram_prelinks SET consumed_by_user_id = ? WHERE id = ?",
+                [uid, prelink_row["id"]],
+            )
 
         # Update IP registry (never auto-block shared IPs)
         await self.db.auth_db.execute(
@@ -218,7 +273,7 @@ class AuthService:
             user_id=uid,
             ip_address=ip_address,
             request_id=request_id,
-            details={"username": clean_user},
+            details={"username": clean_user, "telegram_linked_on_register": bool(bound_tg_id)},
         )
 
         session = await self.create_session(
@@ -231,7 +286,8 @@ class AuthService:
                 "username": clean_user,
                 "role": "USER",
                 "status": "ACTIVE",
-                "telegram_linked": False,
+                "telegram_linked": bool(bound_tg_id),
+                "telegram_username": bound_tg_user or "",
                 "totp_enabled": False,
             },
             "session": session,
@@ -269,7 +325,8 @@ class AuthService:
             )
 
         await self._check_ip_blocked(ip_address)
-        await self.turnstile.verify(turnstile_token, ip_address)
+        # Login relies on Argon2id + sliding-window IP/account rate-limiting + persistent brute-force lockout + 2FA
+        # (Cloudflare Turnstile is NOT required on login so 2FA two-step login never fails on single-use tokens).
 
         # Check recent DB failed attempts for persistent brute-force lockout across restarts
         window_start = utc_after_iso(minutes=-15)
@@ -429,14 +486,20 @@ class AuthService:
         if not raw_json:
             return False
         codes = json.loads(raw_json)
-        cand_hash = hmac_sha256_hex(self.settings.token_hash_secret, code.strip().upper())
-        if cand_hash in codes:
-            codes.remove(cand_hash)
-            await self.db.auth_db.execute(
-                "UPDATE users SET backup_codes_json = ?, updated_at = ? WHERE id = ?",
-                [json.dumps(codes), utc_now_iso(), user["id"]],
-            )
-            return True
+        clean_raw = (code or "").strip().upper().replace(" ", "")
+        candidates = {clean_raw}
+        alnum = "".join(ch for ch in clean_raw if ch.isalnum())
+        if len(alnum) == 8:
+            candidates.add(f"{alnum[:4]}-{alnum[4:]}")
+        for cand in candidates:
+            cand_hash = hmac_sha256_hex(self.settings.token_hash_secret, cand)
+            if cand_hash in codes:
+                codes.remove(cand_hash)
+                await self.db.auth_db.execute(
+                    "UPDATE users SET backup_codes_json = ?, updated_at = ? WHERE id = ?",
+                    [json.dumps(codes), utc_now_iso(), user["id"]],
+                )
+                return True
         return False
 
     async def create_session(
@@ -635,8 +698,15 @@ class AuthService:
         await self.revoke_all_sessions(user["id"])
         return await self.create_session(user_id=user["id"], ip_address=ip_address, user_agent=user_agent)
 
-    # ---- Telegram Linking ----
-    async def create_telegram_link_code(self, user_id: str) -> Dict[str, Any]:
+    # ---- Telegram Linking (Logged-in & Pre-Registration Start Link / `/link user CODE`) ----
+    async def create_telegram_link_code(
+        self, user_id: str, *, bot_username: Optional[str] = None
+    ) -> Dict[str, Any]:
+        u_res = await self.db.auth_db.execute("SELECT username FROM users WHERE id = ? LIMIT 1", [user_id])
+        urow = u_res.first_dict() or {}
+        uname = urow.get("username") or "user"
+        bot = (bot_username or self.settings.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
+
         code = generate_human_code(prefix="LINK", length=8)
         code_hash = hmac_sha256_hex(self.settings.token_hash_secret, code)
         now = utc_now_iso()
@@ -648,14 +718,86 @@ class AuthService:
             """,
             [generate_short_id("ver"), user_id, code_hash, exp, now],
         )
-        return {"code": code, "expires_at": exp, "command": f"/link {code}"}
+        return {
+            "code": code,
+            "username": uname,
+            "expires_at": exp,
+            "command": f"/link {code}",
+            "command_with_user": f"/link {uname} {code}",
+            "start_link_url": f"https://t.me/{bot}?start=link_{code}",
+        }
+
+    async def create_telegram_prelink_code(
+        self,
+        *,
+        desired_username: Optional[str],
+        ip_address: str,
+        bot_username: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        allowed, _, _ = await self.rate_limiter.allow(f"prelink:ip:{ip_address}", 25, 900)
+        if not allowed:
+            raise DatarinError(
+                ErrorCode.RATE_LIMITED,
+                "Bạn đã tạo quá nhiều mã liên kết Telegram. Vui lòng chờ vài phút.",
+                status_code=429,
+            )
+        bot = (bot_username or self.settings.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
+        clean_u = re.sub(r"[^a-zA-Z0-9_]", "", (desired_username or "").strip())[:30]
+        code = generate_human_code(prefix="REG", length=8)
+        code_hash = hmac_sha256_hex(self.settings.token_hash_secret, code)
+        now = utc_now_iso()
+        exp = utc_after_iso(minutes=20)
+        await self.db.auth_db.execute(
+            """
+            INSERT INTO telegram_prelinks (
+                id, code_hash, desired_username, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            [generate_short_id("pre"), code_hash, clean_u or None, exp, now],
+        )
+        display_u = clean_u or "username"
+        return {
+            "code": code,
+            "expires_at": exp,
+            "command": f"/link {code}",
+            "command_with_user": f"/link {display_u} {code}",
+            "start_link_url": f"https://t.me/{bot}?start=link_{code}",
+        }
+
+    async def get_telegram_prelink_status(self, code: str) -> Dict[str, Any]:
+        clean = (code or "").strip().upper()
+        if clean.startswith("LINK_"):
+            clean = clean[5:]
+        code_hash = hmac_sha256_hex(self.settings.token_hash_secret, clean)
+        now = utc_now_iso()
+        res = await self.db.auth_db.execute(
+            """
+            SELECT telegram_id, telegram_username, verified_at, consumed_by_user_id, expires_at
+            FROM telegram_prelinks
+            WHERE code_hash = ? AND expires_at > ?
+            LIMIT 1
+            """,
+            [code_hash, now],
+        )
+        row = res.first_dict()
+        if not row or row.get("consumed_by_user_id"):
+            return {"valid": False, "verified": False, "telegram_username": ""}
+        return {
+            "valid": True,
+            "verified": bool(row.get("verified_at") and row.get("telegram_id")),
+            "telegram_username": row.get("telegram_username") or "",
+        }
 
     async def complete_telegram_link(
         self, *, code: str, telegram_id: str, telegram_username: Optional[str]
     ) -> Dict[str, Any]:
         clean = (code or "").strip().upper()
+        if clean.startswith("LINK_"):
+            clean = clean[5:]
         code_hash = hmac_sha256_hex(self.settings.token_hash_secret, clean)
         now = utc_now_iso()
+
+        # 1. Check logged-in user link verification (`auth_verifications`)
         res = await self.db.auth_db.execute(
             """
             SELECT * FROM auth_verifications
@@ -665,39 +807,73 @@ class AuthService:
             [code_hash, now],
         )
         ver = res.first_dict()
-        if not ver:
-            raise DatarinError(
-                ErrorCode.INVALID_TOKEN,
-                "Mã liên kết không hợp lệ hoặc đã hết hạn.",
-                status_code=400,
+        if ver:
+            existing = await self.db.auth_db.execute(
+                "SELECT id FROM users WHERE telegram_id = ? AND id != ? LIMIT 1",
+                [str(telegram_id), ver["user_id"]],
             )
+            if existing.rows:
+                raise DatarinError(
+                    ErrorCode.CONFLICT,
+                    "Tài khoản Telegram này đã được liên kết với một tài khoản DATARIN khác.",
+                    status_code=409,
+                )
 
-        # Ensure Telegram ID is not linked to another active user
-        existing = await self.db.auth_db.execute(
-            "SELECT id FROM users WHERE telegram_id = ? AND id != ? LIMIT 1",
-            [str(telegram_id), ver["user_id"]],
-        )
-        if existing.rows:
-            raise DatarinError(
-                ErrorCode.CONFLICT,
-                "Tài khoản Telegram này đã được liên kết với một tài khoản DATARIN khác.",
-                status_code=409,
+            await self.db.auth_db.execute(
+                "UPDATE auth_verifications SET used_at = ? WHERE id = ?",
+                [now, ver["id"]],
             )
+            await self.db.auth_db.execute(
+                """
+                UPDATE users
+                SET telegram_id = ?, telegram_username = ?, telegram_linked_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                [str(telegram_id), telegram_username or "", now, now, ver["user_id"]],
+            )
+            u_res = await self.db.auth_db.execute("SELECT * FROM users WHERE id = ?", [ver["user_id"]])
+            return self._public_user_dict(u_res.first_dict() or {})
 
-        await self.db.auth_db.execute(
-            "UPDATE auth_verifications SET used_at = ? WHERE id = ?",
-            [now, ver["id"]],
-        )
-        await self.db.auth_db.execute(
+        # 2. Check pre-registration link code (`telegram_prelinks`)
+        p_res = await self.db.auth_db.execute(
             """
-            UPDATE users
-            SET telegram_id = ?, telegram_username = ?, telegram_linked_at = ?, updated_at = ?
-            WHERE id = ?
+            SELECT * FROM telegram_prelinks
+            WHERE code_hash = ? AND consumed_by_user_id IS NULL AND expires_at > ?
+            LIMIT 1
             """,
-            [str(telegram_id), telegram_username or "", now, now, ver["user_id"]],
+            [code_hash, now],
         )
-        u_res = await self.db.auth_db.execute("SELECT * FROM users WHERE id = ?", [ver["user_id"]])
-        return self._public_user_dict(u_res.first_dict() or {})
+        pre = p_res.first_dict()
+        if pre:
+            dup = await self.db.auth_db.execute(
+                "SELECT id FROM users WHERE telegram_id = ? LIMIT 1",
+                [str(telegram_id)],
+            )
+            if dup.rows:
+                raise DatarinError(
+                    ErrorCode.CONFLICT,
+                    "Tài khoản Telegram này đã được liên kết với một tài khoản DATARIN khác.",
+                    status_code=409,
+                )
+            await self.db.auth_db.execute(
+                """
+                UPDATE telegram_prelinks
+                SET telegram_id = ?, telegram_username = ?, verified_at = ?
+                WHERE id = ?
+                """,
+                [str(telegram_id), telegram_username or "", now, pre["id"]],
+            )
+            return {
+                "prelinked": True,
+                "username": pre.get("desired_username") or "",
+                "telegram_username": telegram_username or "",
+            }
+
+        raise DatarinError(
+            ErrorCode.INVALID_TOKEN,
+            "Mã liên kết không hợp lệ hoặc đã hết hạn. Vui lòng tạo mã mới trên trang DATARIN.",
+            status_code=400,
+        )
 
     async def create_telegram_unlink_challenge(self, user_id: str) -> Dict[str, Any]:
         code = generate_human_code(prefix="UNLK", length=6)

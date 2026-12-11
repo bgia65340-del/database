@@ -4,32 +4,24 @@
 {% block content %}
 <section class="section" style="padding-top:20px;" id="studio-root" data-db-id="{{ db_id }}">
   <div class="container">
-    <div class="flex-between mb-2">
+    <div class="flex-between mb-2" style="flex-wrap:wrap;gap:10px;">
       <div>
-        <a href="/dashboard" class="subtle">
-          <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-arrow-left"></use></svg>
-          Quay lại Dashboard
-        </a>
-        <h1 style="margin:4px 0 0;font-size:1.45rem;" id="studio-db-title">Database Studio</h1>
+        <h1 style="margin:0;font-size:1.4rem;" id="studio-db-title">Database Studio</h1>
         <div class="subtle mono" id="studio-db-url"></div>
       </div>
-      <div class="flex-row">
+      <div class="flex-row" style="flex-wrap:wrap;">
         <span id="studio-db-status" class="badge">ACTIVE</span>
         <button type="button" class="btn btn-sm" id="studio-rename-btn">Đổi tên</button>
         <button type="button" class="btn btn-sm" id="studio-clone-btn">Nhân bản</button>
-        <button type="button" class="btn btn-sm btn-primary" id="studio-backup-btn">
-          <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-shield"></use></svg>
-          <span>Backup ngay</span>
-        </button>
         <button type="button" class="btn btn-sm btn-danger" id="studio-delete-btn">Xóa DB</button>
       </div>
     </div>
 
-    <!-- SQL EDITOR (Tabs live directly in the fixed bottom screen dock) -->
+    <!-- TAB 1: SQL EDITOR + RESULTS + COMPACT QUERY HISTORY -->
     <div id="stab-sql" class="tab-panel active">
       <div class="card mb-2">
         <div class="flex-between mb-2">
-          <strong>SQL Editor (Syntax Highlighting + Autocomplete)</strong>
+          <strong>SQL Editor</strong>
           <div class="flex-row">
             <span id="sql-timing-badge" class="badge">0 ms</span>
             <button type="button" class="btn btn-primary btn-sm" id="run-sql-btn">
@@ -47,15 +39,31 @@
         <div id="sql-metrics-bar" class="subtle mt-1"></div>
       </div>
 
-      <div class="card">
+      <div class="card mb-2">
         <h3 class="card-title">Kết quả truy vấn</h3>
         <div class="table-wrap" id="sql-result-wrap">
           <div class="subtle" style="padding:14px;">Nhấn "Chạy SQL" để xem kết quả.</div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="flex-between mb-2">
+          <h3 class="card-title" style="margin:0;">Lịch sử truy vấn gần đây</h3>
+          <label class="flex-row" style="cursor:pointer;">
+            <input id="toggle-history-chk" type="checkbox" checked />
+            <span>Lưu lịch sử</span>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Thời gian (VN)</th><th>Loại</th><th>SQL</th><th>ms</th><th>Đọc / Ghi / Trả về</th></tr></thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
 
-    <!-- SCHEMA & DATA BROWSER -->
+    <!-- TAB 2: SCHEMA & DATA BROWSER -->
     <div id="stab-tables" class="tab-panel">
       <div class="grid grid-2 mb-2">
         <div class="card">
@@ -69,7 +77,7 @@
         </div>
 
         <div class="card">
-          <h3 class="card-title">Tạo bảng mới nhanh</h3>
+          <h3 class="card-title">Tạo bảng mới</h3>
           <form id="create-table-form">
             <div class="field">
               <label>Tên bảng</label>
@@ -88,18 +96,18 @@ created_at:TEXT</textarea>
       </div>
 
       <div class="card" id="table-browser-card">
-        <div class="flex-between mb-2">
+        <div class="flex-between mb-2" style="flex-wrap:wrap;gap:8px;">
           <strong id="active-table-title">Chọn một bảng để xem / thêm / sửa / xóa dữ liệu</strong>
-          <div class="flex-row">
-            <input id="row-search-input" type="text" placeholder="Tìm kiếm..." style="max-width:190px;" />
-            <select id="row-sort-col" style="max-width:150px;"></select>
-            <select id="row-sort-dir" style="max-width:95px;">
+          <div class="flex-row" style="flex-wrap:wrap;">
+            <input id="row-search-input" type="text" placeholder="Tìm kiếm..." style="max-width:180px;" />
+            <select id="row-sort-col" style="max-width:140px;"></select>
+            <select id="row-sort-dir" style="max-width:90px;">
               <option value="ASC">ASC</option>
               <option value="DESC">DESC</option>
             </select>
             <button type="button" class="btn btn-sm" id="row-filter-btn">Lọc</button>
-            <button type="button" class="btn btn-sm btn-primary" id="add-row-btn">+ Thêm dòng</button>
-            <button type="button" class="btn btn-sm" id="alter-table-addcol-btn">+ Thêm cột</button>
+            <button type="button" class="btn btn-sm btn-primary" id="add-row-btn">+ Dòng</button>
+            <button type="button" class="btn btn-sm" id="alter-table-addcol-btn">+ Cột</button>
           </div>
         </div>
         <div class="table-wrap" id="rows-grid-wrap"></div>
@@ -119,31 +127,31 @@ created_at:TEXT</textarea>
       </div>
     </div>
 
-    <!-- IMPORT / EXPORT -->
-    <div id="stab-import-export" class="tab-panel">
-      <div class="grid grid-2">
+    <!-- TAB 3: IMPORT / EXPORT & DB BACKUPS -->
+    <div id="stab-files" class="tab-panel">
+      <div class="grid grid-2 mb-2">
         <div class="card">
           <h3 class="card-title">Export dữ liệu</h3>
           <p class="subtle">Luôn khả dụng kể cả khi database đạt 100% dung lượng.</p>
-          <div class="flex-row mt-1">
+          <div class="flex-row mt-1" style="flex-wrap:wrap;">
             <a id="exp-sqlite" class="btn btn-primary btn-sm" href="#">
               <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-download"></use></svg>
-              <span>Export SQLite (.sqlite)</span>
+              <span>SQLite (.sqlite)</span>
             </a>
             <a id="exp-sql" class="btn btn-sm" href="#">
               <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-download"></use></svg>
-              <span>Export SQL (.sql)</span>
+              <span>SQL (.sql)</span>
             </a>
             <a id="exp-json" class="btn btn-sm" href="#">
               <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-download"></use></svg>
-              <span>Export JSON</span>
+              <span>JSON (.json)</span>
             </a>
           </div>
           <div class="flex-row mt-2">
             <input id="exp-csv-table" type="text" placeholder="Tên bảng xuất CSV" style="max-width:200px;" />
             <button type="button" class="btn btn-sm" id="exp-csv-btn">
               <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-download"></use></svg>
-              <span>Export CSV</span>
+              <span>CSV</span>
             </button>
           </div>
         </div>
@@ -168,44 +176,25 @@ created_at:TEXT</textarea>
               <label>Chọn tệp</label>
               <input id="imp-file" type="file" required />
             </div>
-            <button type="submit" class="btn btn-primary">
+            <button type="submit" class="btn btn-primary btn-sm">
               <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-upload"></use></svg>
               <span>Bắt đầu Import</span>
             </button>
           </form>
         </div>
       </div>
-    </div>
 
-    <!-- QUERY HISTORY -->
-    <div id="stab-history" class="tab-panel">
       <div class="card">
         <div class="flex-between mb-2">
-          <h3 class="card-title" style="margin:0;">Lịch sử truy vấn gần đây</h3>
-          <label class="flex-row" style="cursor:pointer;">
-            <input id="toggle-history-chk" type="checkbox" checked />
-            <span>Bật ghi lịch sử truy vấn</span>
-          </label>
+          <h3 class="card-title" style="margin:0;">Bản sao lưu mã hóa (&le;15 MB + Manifest)</h3>
+          <button type="button" class="btn btn-primary btn-sm" id="stab-create-backup-btn">
+            <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-shield"></use></svg>
+            <span>Tạo Backup ngay</span>
+          </button>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Thời gian (VN)</th><th>Loại</th><th>SQL Preview</th><th>ms</th><th>Đọc / Ghi / Trả về</th></tr></thead>
-            <tbody id="history-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- DB BACKUPS -->
-    <div id="stab-backups" class="tab-panel">
-      <div class="card">
-        <div class="flex-between mb-2">
-          <h3 class="card-title" style="margin:0;">Bản sao lưu của Database này</h3>
-          <button type="button" class="btn btn-primary btn-sm" id="stab-create-backup-btn">+ Tạo Backup mã hóa</button>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>Loại</th><th>Trạng thái</th><th>Kích thước</th><th>SHA-256</th><th>Hành động</th></tr></thead>
+            <thead><tr><th>ID</th><th>Loại</th><th>Trạng thái</th><th>Số phần / Kích thước</th><th>SHA-256</th><th>Tải về</th></tr></thead>
             <tbody id="studio-backups-tbody"></tbody>
           </table>
         </div>
@@ -228,17 +217,9 @@ created_at:TEXT</textarea>
   <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-db"></use></svg>
   <span>Bảng</span>
 </button>
-<button type="button" class="dock-btn" data-stab="import-export">
-  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-download"></use></svg>
-  <span>Xuất/Nhập</span>
-</button>
-<button type="button" class="dock-btn" data-stab="history">
-  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-read"></use></svg>
-  <span>Lịch sử</span>
-</button>
-<button type="button" class="dock-btn" data-stab="backups">
+<button type="button" class="dock-btn" data-stab="files">
   <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-shield"></use></svg>
-  <span>Backup</span>
+  <span>Tệp &amp; Backup</span>
 </button>
 {% endblock %}
 

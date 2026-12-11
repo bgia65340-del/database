@@ -1,9 +1,9 @@
 # Báo Cáo Kiểm Thử Bảo Mật — DATARIN Database Cloud Platform V1.1 (NO-R2)
 
 - **Ngày thực hiện:** 10/12/2026 (UTC+7)
-- **Bộ kiểm thử tự động:** `pytest 9.2.0` (`21 passed, 0 failed` trong `107.64s`)
+- **Bộ kiểm thử tự động:** `pytest 9.2.0` (`22 passed, 0 failed` trong `111.99s`)
 - **Kiểm thử tải & toàn vẹn Backup/Restore (36 MB → 2 GB):** `python scripts/test_backup_scale.py` (`5/5 mức đạt PASS`, Peak RSS `67.1 – 70.73 MB`, `0` tệp tạm rò rỉ)
-- **Quét tĩnh mã nguồn & bí mật:** `python scripts/security_scan.py` (`91` tệp quét, `0` phát hiện rò rỉ bí mật, `0` `.env`, `0` tệp `.py` trong `static/`, `15/15` dependency ràng buộc phiên bản)
+- **Quét tĩnh mã nguồn & bí mật:** `python scripts/security_scan.py` (`92` tệp quét, `0` phát hiện rò rỉ bí mật, `0` `.env`, `0` tệp `.py` trong `static/`, `15/15` dependency ràng buộc phiên bản)
 - **Kiểm tra nhất quán dependency:** `python -m pip check` (`No broken requirements found.`)
 
 > **Tuyên bố trung thực:** Kết quả dưới đây phản ánh kiểm thử tự động nội bộ, kiểm thử quy mô tệp lớn và phân tích tĩnh trên toàn bộ mã nguồn. Nền tảng **không tuyên bố bảo mật tuyệt đối**; khuyến nghị thực hiện kiểm thử xâm nhập độc lập (external penetration testing) trên môi trường staging kết nối Turso/Cloudflare/Telegram thật trước khi vận hành thương mại quy mô lớn.

@@ -1,5 +1,8 @@
-/* Customer Dashboard: Overview, Quota Progress Bars (70/85/95/100%), Activity SVG Chart,
- * Databases, API Tokens, VietQR Billing, Plans/Add-ons, Backups, Restore Codes, Telegram & 2FA.
+/* Customer Dashboard (Streamlined 4-Tab Architecture):
+ * 1. Overview (KPIs, Quota Progress Bars, 24h Activity Chart)
+ * 2. Data (Databases + API Tokens + Encrypted Telegram <=15MB Backups & /up Restore)
+ * 3. Billing & Wallet (VietQR, Free Plan, Plans, Add-ons, History)
+ * 4. Account (Telegram Start Link + /link user code, 2FA Setup/Disable, Password, Sessions)
  */
 let freeTurnstileToken = "dev-turnstile-token";
 window.onFreeTurnstile = function (tok) { freeTurnstileToken = tok; };
@@ -7,17 +10,22 @@ window.onFreeTurnstile = function (tok) { freeTurnstileToken = tok; };
 document.addEventListener("DOMContentLoaded", () => {
   const { apiFetch, escapeHtml, formatVnd, formatNum, formatVnTime, toast } = window.DatarinAPI;
 
+  let currentUserData = null;
+
   const tabs = document.querySelectorAll("#drn-bottom-dock [data-tab]");
   function activateTab(tabName) {
-    tabs.forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tabName));
+    const mapped = tabName === "tokens" || tabName === "backups" ? "databases" : tabName;
+    tabs.forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === mapped));
     document.querySelectorAll('[id^="tab-"]').forEach((p) => p.classList.remove("active"));
-    const el = document.getElementById("tab-" + tabName);
+    const el = document.getElementById("tab-" + mapped);
     if (el) el.classList.add("active");
     window.scrollTo({ top: 0, behavior: "smooth" });
-    if (tabName === "tokens") loadTokens();
-    if (tabName === "billing") loadBillingCatalog();
-    if (tabName === "backups") loadBackups();
-    if (tabName === "security") loadSessions();
+    if (mapped === "databases") {
+      loadTokens();
+      loadBackups();
+    }
+    if (mapped === "billing") loadBillingCatalog();
+    if (mapped === "security") loadSessions();
   }
 
   tabs.forEach((b) => b.addEventListener("click", () => activateTab(b.getAttribute("data-tab"))));
@@ -27,10 +35,11 @@ document.addEventListener("DOMContentLoaded", () => {
       activateTab(a.getAttribute("data-jump-tab"));
     });
   });
-  document.getElementById("quick-upgrade-btn").addEventListener("click", () => activateTab("billing"));
   document.getElementById("refresh-dashboard-btn").addEventListener("click", () => loadOverview());
 
   if (window.location.hash === "#billing") activateTab("billing");
+  else if (window.location.hash === "#databases" || window.location.hash === "#backups" || window.location.hash === "#tokens") activateTab("databases");
+  else if (window.location.hash === "#security") activateTab("security");
 
   function renderProgressBar(label, usedText, pct, level) {
     const clamped = Math.min(100, Math.max(0, Number(pct || 0)));
@@ -49,7 +58,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderActivityChart(events) {
     const box = document.getElementById("activity-chart");
     if (!events || !events.length) {
-      box.innerHTML = `<div class="subtle" style="padding:24px 0;">Chưa có hoạt động truy vấn trong 24 giờ qua. Hãy tạo database và chạy truy vấn đầu tiên!</div>`;
+      box.innerHTML = `<div class="subtle" style="padding:24px 0;">Chưa có hoạt động truy vấn trong 24 giờ qua. Hãy vào tab <strong>Dữ liệu</strong> để tạo database đầu tiên.</div>`;
       return;
     }
     const maxVal = Math.max(1, ...events.map((e) => Number(e.rows_read || 0) + Number(e.rows_written || 0) + Number(e.api_requests || 0)));
@@ -75,6 +84,7 @@ document.addEventListener("DOMContentLoaded", () => {
   async function loadOverview() {
     try {
       const data = await apiFetch("/api/v1/dashboard/overview");
+      currentUserData = data.user;
       const u = data.usage;
       document.getElementById("kpi-balance").textContent = formatVnd(data.wallet.balance_vnd);
       document.getElementById("kpi-plan").textContent = u.has_plan ? `${u.plan_code} (${u.status})` : "Chưa có gói";
@@ -88,16 +98,15 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("kpi-returned").textContent = `${formatNum(m.rows_returned)} dòng trả về`;
         document.getElementById("quota-synced").textContent = "Đồng bộ: " + formatVnTime(u.last_synced_at);
         document.getElementById("quota-bars").innerHTML =
-          renderProgressBar("Dung lượng lưu trữ", `${m.storage.used_mb} / ${m.storage.limit_mb} MB`, m.storage.percent, m.storage.level) +
-          renderProgressBar("Dòng đọc (Engine Rows Read)", `${formatNum(m.rows_read.used)} / ${formatNum(m.rows_read.limit)}`, m.rows_read.percent, m.rows_read.level) +
-          renderProgressBar("Dòng ghi (Engine Rows Written)", `${formatNum(m.rows_written.used)} / ${formatNum(m.rows_written.limit)}`, m.rows_written.percent, m.rows_written.level);
+          renderProgressBar("Dung lượng", `${m.storage.used_mb} / ${m.storage.limit_mb} MB`, m.storage.percent, m.storage.level) +
+          renderProgressBar("Dòng đọc (Rows Read)", `${formatNum(m.rows_read.used)} / ${formatNum(m.rows_read.limit)}`, m.rows_read.percent, m.rows_read.level) +
+          renderProgressBar("Dòng ghi (Rows Written)", `${formatNum(m.rows_written.used)} / ${formatNum(m.rows_written.limit)}`, m.rows_written.percent, m.rows_written.level);
       } else {
-        document.getElementById("quota-bars").innerHTML = `<div class="alert alert-info">Chưa kích hoạt gói dịch vụ. Hãy vào tab <strong>Thanh toán &amp; Gói</strong> để nhận Free hoặc mua gói.</div>`;
+        document.getElementById("quota-bars").innerHTML = `<div class="alert alert-info">Chưa kích hoạt gói dịch vụ. Vào tab <strong>Gói &amp; Ví</strong> để nhận gói Free hoặc mua gói.</div>`;
       }
 
       renderActivityChart(data.activity_24h);
 
-      // Alerts & Announcements
       document.getElementById("dash-alerts").innerHTML = (data.alerts || [])
         .map((a) => `<div class="alert alert-${escapeHtml(a.level)}">${escapeHtml(a.message)}</div>`)
         .join("");
@@ -105,7 +114,6 @@ document.addEventListener("DOMContentLoaded", () => {
         .map((a) => `<div class="alert alert-info"><strong>${escapeHtml(a.title)}:</strong> ${escapeHtml(a.body)}</div>`)
         .join("");
 
-      // Databases table
       const dbTbody = document.getElementById("db-list-tbody");
       dbTbody.innerHTML = data.databases.length
         ? data.databases
@@ -123,9 +131,8 @@ document.addEventListener("DOMContentLoaded", () => {
           </tr>`
             )
             .join("")
-        : `<tr><td colspan="6" class="subtle">Chưa có database nào. Tạo database đầu tiên phía trên!</td></tr>`;
+        : `<tr><td colspan="6" class="subtle">Chưa có database nào. Tạo database đầu tiên phía trên.</td></tr>`;
 
-      // Transactions
       const txTbody = document.getElementById("tx-history-tbody");
       txTbody.innerHTML = (data.recent_transactions || []).length
         ? data.recent_transactions
@@ -142,13 +149,16 @@ document.addEventListener("DOMContentLoaded", () => {
             .join("")
         : `<tr><td colspan="5" class="subtle">Chưa có giao dịch nào.</td></tr>`;
 
-      // Security status texts
       document.getElementById("tg-status-text").innerHTML = data.user.telegram_linked
         ? `<span class="badge badge-ACTIVE">Đã liên kết Telegram (@${escapeHtml(data.user.telegram_username || "linked")})</span>`
-        : `<span class="badge badge-orange">Chưa liên kết Telegram (bắt buộc trước khi kích hoạt gói)</span>`;
-      document.getElementById("totp-status-text").innerHTML = data.user.totp_enabled
+        : `<span class="badge badge-orange">Chưa liên kết Telegram (cần thiết để kích hoạt gói &amp; backup)</span>`;
+
+      const totpOn = Boolean(data.user.totp_enabled);
+      document.getElementById("totp-status-text").innerHTML = totpOn
         ? `<span class="badge badge-ACTIVE">2FA đang bật</span>`
         : `<span class="badge badge-yellow">2FA đang tắt — khuyến nghị bật</span>`;
+      document.getElementById("totp-enable-area").classList.toggle("hidden", totpOn);
+      document.getElementById("disable-2fa-form").classList.toggle("hidden", !totpOn);
     } catch (err) {
       toast(err.message, true);
     }
@@ -256,7 +266,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <strong>${escapeHtml(p.name)}</strong>
           <div class="kpi-val text-accent">${formatVnd(p.price_vnd)}</div>
           <div class="subtle">${p.storage_mb} MB · ${formatNum(p.rows_read_limit)} đọc · ${formatNum(p.rows_written_limit)} ghi · ${p.max_databases} DB · ${p.duration_days} ngày</div>
-          <button type="button" class="btn btn-primary btn-sm mt-2" data-buy-plan="${escapeHtml(p.code)}" style="width:100%;">Thanh toán gói ${escapeHtml(p.name)}</button>
+          <button type="button" class="btn btn-primary btn-sm mt-2" data-buy-plan="${escapeHtml(p.code)}" style="width:100%;">Chọn gói ${escapeHtml(p.name)}</button>
         </div>`
         )
         .join("");
@@ -323,12 +333,12 @@ document.addEventListener("DOMContentLoaded", () => {
       box.classList.remove("hidden");
       box.innerHTML = `
         <div class="alert alert-info">
-          <div><strong>Mã nội dung chuyển khoản:</strong> <code class="mono">${escapeHtml(o.reference_code)}</code></div>
+          <div><strong>Nội dung CK:</strong> <code class="mono">${escapeHtml(o.reference_code)}</code></div>
           <div><strong>Số tiền:</strong> ${formatVnd(o.amount_vnd)} · <strong>Hết hạn:</strong> ${escapeHtml(o.expires_at_vn)}</div>
           <div><strong>STK:</strong> ${escapeHtml(o.account_number)} (${escapeHtml(o.account_name)})</div>
-          <div class="mt-1"><img src="${escapeHtml(o.vietqr_url)}" alt="VietQR" style="max-width:210px;border-radius:10px;background:#fff;padding:6px;" /></div>
+          <div class="mt-1"><img src="${escapeHtml(o.vietqr_url)}" alt="VietQR" style="max-width:200px;border-radius:10px;background:#fff;padding:6px;" /></div>
         </div>`;
-      toast("Đã tạo đơn nạp VietQR. Hệ thống tự đối soát giao dịch tại backend.");
+      toast("Đã tạo đơn nạp VietQR.");
     } catch (err) {
       toast(err.message, true);
     }
@@ -337,7 +347,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("check-bank-btn").addEventListener("click", async () => {
     try {
       const res = await apiFetch("/api/v1/billing/topup/check", { method: "POST" });
-      toast(`Đã đối soát ngân hàng. Số dư hiện tại: ${formatVnd(res.balance_vnd)}`);
+      toast(`Đã đối soát ngân hàng. Số dư: ${formatVnd(res.balance_vnd)}`);
       await loadOverview();
     } catch (err) {
       toast(err.message, true);
@@ -413,25 +423,65 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await apiFetch("/api/v1/dashboard/restore-code", { method: "POST" });
       const box = document.getElementById("restore-code-box");
       box.classList.remove("hidden");
-      box.innerHTML = `<strong>Lệnh khôi phục (1 lần, hết hạn ${escapeHtml(res.restore_code.expires_at_vn)}):</strong> <code class="mono">${escapeHtml(res.restore_code.command)}</code>`;
+      box.innerHTML = `<strong>Reply tệp Manifest trên Telegram với lệnh (1 lần, hết hạn ${escapeHtml(res.restore_code.expires_at_vn)}):</strong> <code class="mono">${escapeHtml(res.restore_code.command)}</code>`;
       toast("Đã tạo mã khôi phục /up mới!");
     } catch (err) {
       toast(err.message, true);
     }
   });
 
-  // Telegram link & 2FA & Sessions
+  // Telegram Start Link + Copy `/link <user> <CODE>` + Dev Simulate
   document.getElementById("gen-tg-link-btn").addEventListener("click", async () => {
     try {
       const res = await apiFetch("/api/v1/telegram/link-code", { method: "POST" });
+      const botSpan = document.getElementById("dash-tg-bot-name");
+      if (botSpan && res.bot_username) botSpan.textContent = res.bot_username;
       const box = document.getElementById("tg-link-box");
       box.classList.remove("hidden");
-      box.innerHTML = `Gửi lệnh sau tới <strong>@${escapeHtml(res.bot_username)}</strong> (hiệu lực 15 phút): <code class="mono">${escapeHtml(res.command)}</code>`;
+      const cmdUser = res.command_with_user || res.command;
+      const devBtnHtml = res.dev_mock_mode
+        ? `<button type="button" class="btn btn-sm" id="dash-tg-dev-sim">Liên kết thử (Local Dev)</button>`
+        : "";
+      box.innerHTML = `
+        <div class="subtle mb-1" style="font-size:0.82rem;">Nhấn <strong>Mở Telegram</strong> để bấm Start, hoặc copy lệnh dưới gửi tới <strong>@${escapeHtml(res.bot_username)}</strong> (hiệu lực 15 phút):</div>
+        <div class="mono mb-2" style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);font-size:0.82rem;word-break:break-all;">${escapeHtml(cmdUser)}</div>
+        <div class="flex-row" style="flex-wrap:wrap;gap:8px;">
+          <a href="${escapeHtml(res.start_link_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Mở Telegram (Start Link)</a>
+          <button type="button" class="btn btn-sm" id="copy-tg-cmd-btn">Copy /link</button>
+          ${devBtnHtml}
+        </div>`;
+
+      document.getElementById("copy-tg-cmd-btn").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(cmdUser);
+          toast(`Đã sao chép: ${cmdUser}`);
+        } catch {
+          toast("Sao chép thủ công: " + cmdUser);
+        }
+      });
+
+      const simBtn = document.getElementById("dash-tg-dev-sim");
+      if (simBtn) {
+        simBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch("/api/v1/telegram/dev-simulate-link", {
+              method: "POST",
+              body: JSON.stringify({ code: res.code, username: (currentUserData && currentUserData.username) || "dev" }),
+            });
+            toast("Đã liên kết Telegram thử (Local Dev) thành công!");
+            box.classList.add("hidden");
+            await loadOverview();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      }
     } catch (err) {
       toast(err.message, true);
     }
   });
 
+  // 2FA Setup, Copy Secret, Enable & Disable
   document.getElementById("setup-2fa-btn").addEventListener("click", async () => {
     try {
       const res = await apiFetch("/api/v1/auth/2fa/setup", { method: "POST" });
@@ -439,6 +489,14 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("totp-setup-box").classList.remove("hidden");
     } catch (err) {
       toast(err.message, true);
+    }
+  });
+
+  document.getElementById("copy-totp-secret-btn").addEventListener("click", async () => {
+    const val = document.getElementById("totp-secret-val").textContent.trim();
+    if (val && navigator.clipboard) {
+      await navigator.clipboard.writeText(val);
+      toast("Đã sao chép khóa bí mật 2FA.");
     }
   });
 
@@ -451,7 +509,28 @@ document.addEventListener("DOMContentLoaded", () => {
       const rbox = document.getElementById("totp-recovery-box");
       rbox.classList.remove("hidden");
       rbox.innerHTML = `<strong>Lưu bộ mã khôi phục 2FA (chỉ hiện 1 lần):</strong><br><code class="mono">${escapeHtml(res.recovery_codes.join("  "))}</code>`;
+      document.getElementById("totp-setup-box").classList.add("hidden");
+      document.getElementById("totp-confirm-code").value = "";
       toast("Đã bật xác thực 2FA thành công!");
+      await loadOverview();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.getElementById("disable-2fa-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/v1/auth/2fa/disable", {
+        method: "POST",
+        body: JSON.stringify({
+          password: document.getElementById("dis2fa-pw").value,
+          totp_code: document.getElementById("dis2fa-code").value.trim(),
+        }),
+      });
+      document.getElementById("dis2fa-pw").value = "";
+      document.getElementById("dis2fa-code").value = "";
+      toast("Đã tắt xác thực hai lớp (2FA).");
       await loadOverview();
     } catch (err) {
       toast(err.message, true);

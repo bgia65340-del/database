@@ -130,6 +130,7 @@ class AppContainer:
             )
 
         self.telegram.bind_backup_restore_handlers(_tg_backup, _tg_restore)
+        await self.telegram.startup_sync()
 
     async def shutdown(self) -> None:
         if hasattr(self, "quota"):
@@ -139,7 +140,7 @@ class AppContainer:
                 pass
         if hasattr(self, "telegram"):
             try:
-                self.telegram.close_mock_storage()
+                await self.telegram.shutdown_cleanup()
             except Exception:
                 pass
         await self.http_pool.close()

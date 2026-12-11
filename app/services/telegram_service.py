@@ -70,6 +70,69 @@ class TelegramService:
         self._mock_files: Dict[str, Path] = {}
         self.mock_fail_next_uploads: int = 0
         self.mock_fail_next_downloads: int = 0
+        self._resolved_bot_username: str = (settings.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
+        self._dev_poll_task: Optional[asyncio.Task] = None
+
+    @property
+    def bot_username(self) -> str:
+        return (self._resolved_bot_username or self.settings.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
+
+    async def startup_sync(self) -> None:
+        """Resolve real bot username via getMe if token is set; run lightweight dev-only poller on localhost."""
+        if not self.settings.has_real_telegram_bot:
+            return
+        try:
+            resp = await self.http_pool.client.get(self._bot_api_url("getMe"), timeout=8.0)
+            if resp.status_code == 200:
+                uname = (resp.json().get("result", {}).get("username") or "").strip().lstrip("@")
+                if uname:
+                    self._resolved_bot_username = uname
+                    logger.info("Telegram bot verified via getMe: @%s", uname)
+        except Exception as exc:
+            logger.warning("Telegram getMe lookup failed: %s", type(exc).__name__)
+
+        # In local development ONLY (never on Render production / pytest), run getUpdates so real bots respond locally!
+        if self.settings.app_env.lower() == "development":
+            self._dev_poll_task = asyncio.create_task(self._dev_poll_loop())
+
+    async def _dev_poll_loop(self) -> None:
+        offset = 0
+        try:
+            # Clear any stale webhook in local dev so getUpdates works without 409 Conflict
+            await self.http_pool.client.post(self._bot_api_url("deleteWebhook"), timeout=8.0)
+        except Exception:
+            pass
+        while True:
+            try:
+                resp = await self.http_pool.client.get(
+                    self._bot_api_url("getUpdates"),
+                    params={"offset": offset, "timeout": 15, "allowed_updates": '["message","edited_message"]'},
+                    timeout=25.0,
+                )
+                if resp.status_code == 200:
+                    updates = resp.json().get("result") or []
+                    for upd in updates:
+                        uid = int(upd.get("update_id") or 0)
+                        if uid >= offset:
+                            offset = uid + 1
+                        await self.handle_webhook_update(upd)
+                else:
+                    await asyncio.sleep(3.0)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.warning("Telegram dev poller retry: %s", type(exc).__name__)
+                await asyncio.sleep(3.0)
+
+    async def shutdown_cleanup(self) -> None:
+        if self._dev_poll_task and not self._dev_poll_task.done():
+            self._dev_poll_task.cancel()
+            try:
+                await self._dev_poll_task
+            except asyncio.CancelledError:
+                pass
+        self._dev_poll_task = None
+        self.close_mock_storage()
 
     def bind_backup_restore_handlers(
         self,
@@ -353,53 +416,89 @@ class TelegramService:
         if not msg:
             return {"ok": True, "handled": False}
 
-        chat = msg.get("chat", {})
-        sender = msg.get("from", {})
+        chat = msg.get("chat") or {}
+        sender = msg.get("from") or {}
         chat_id = str(chat.get("id", ""))
         tg_id = str(sender.get("id", chat_id))
-        tg_username = sender.get("username", "")
+        tg_username = sender.get("username", "") or ""
         text = (msg.get("text") or msg.get("caption") or "").strip()
         if not chat_id or not text:
             return {"ok": True, "handled": False}
 
         parts = text.split()
         cmd = parts[0].split("@")[0].lower()
-        arg = parts[1].strip() if len(parts) > 1 else ""
+        args = [p.strip() for p in parts[1:] if p.strip()]
+        arg = args[0] if args else ""
 
-        reply_text = await self._dispatch_command(
-            cmd=cmd,
-            arg=arg,
-            tg_id=tg_id,
-            tg_username=tg_username,
-            chat_id=chat_id,
-            raw_message=msg,
-        )
+        try:
+            reply_text = await self._dispatch_command(
+                cmd=cmd,
+                arg=arg,
+                args=args,
+                tg_id=tg_id,
+                tg_username=tg_username,
+                chat_id=chat_id,
+                raw_message=msg,
+            )
+        except DatarinError as exc:
+            reply_text = f"Lỗi: {exc.message}"
+        except Exception as exc:
+            logger.error("Telegram command %s error: %s", cmd, type(exc).__name__)
+            reply_text = "Đã xảy ra lỗi tạm thời khi xử lý lệnh. Vui lòng thử lại sau giây lát."
+
         await self.send_message(chat_id, reply_text)
         return {"ok": True, "handled": True, "command": cmd, "reply": reply_text}
+
+    async def _complete_link_reply(self, *, raw_code: str, tg_id: str, tg_username: str) -> str:
+        try:
+            res = await self.auth.complete_telegram_link(
+                code=raw_code, telegram_id=tg_id, telegram_username=tg_username
+            )
+            if res.get("prelinked"):
+                uname_hint = f" cho tài khoản '{res['username']}'" if res.get("username") else ""
+                return (
+                    f"Xác minh Telegram thành công{uname_hint}!\n"
+                    "Hãy quay lại trang Đăng ký DATARIN và nhấn nút Tạo tài khoản để hoàn tất."
+                )
+            return (
+                f"Liên kết thành công tài khoản DATARIN: {res['username']} ({res['email']}).\n"
+                "Bạn đã có thể nhận gói Free, kích hoạt gói trả phí và nhận sao lưu tự động trên Dashboard."
+            )
+        except DatarinError as exc:
+            return f"Lỗi liên kết: {exc.message}"
 
     async def _dispatch_command(
         self,
         *,
         cmd: str,
         arg: str,
+        args: List[str],
         tg_id: str,
         tg_username: str,
         chat_id: str,
         raw_message: Dict[str, Any],
     ) -> str:
         if cmd == "/start":
+            # Support one-click Telegram Start Link: https://t.me/<bot>?start=link_<CODE>
+            if arg:
+                upper_arg = arg.strip().upper()
+                if upper_arg.startswith("LINK_") or upper_arg.startswith("LINK") or upper_arg.startswith("REG"):
+                    return await self._complete_link_reply(
+                        raw_code=arg, tg_id=tg_id, tg_username=tg_username
+                    )
             return (
                 "Chào mừng đến với DATARIN — Database Cloud Platform!\n"
                 "Liên kết tài khoản để kích hoạt gói, nhận cảnh báo tài nguyên và sao lưu mã hóa chia phần <=15 MB kèm tệp Manifest.\n\n"
-                "• Lấy mã liên kết tại Dashboard -> Bảo mật, sau đó gửi: /link MA_LIEN_KET\n"
+                "• Bấm nút Start Link trên trang Đăng ký / Tài khoản, hoặc gửi:\n"
+                "  /link <username> <MA_LIEN_KET>\n"
                 "• Gõ /help để xem toàn bộ danh sách lệnh."
             )
 
         if cmd == "/help":
             return (
                 "Danh sách lệnh DATARIN Bot:\n"
-                "/start — Khởi động\n"
-                "/link CODE — Liên kết tài khoản DATARIN\n"
+                "/start — Khởi động hoặc liên kết nhanh qua Start Link\n"
+                "/link [user] CODE — Liên kết tài khoản DATARIN\n"
                 "/status — Kiểm tra gói dịch vụ & thời hạn\n"
                 "/usage — Xem hạn mức dòng đọc, dòng ghi, dung lượng\n"
                 "/db — Danh sách database của bạn\n"
@@ -425,18 +524,13 @@ class TelegramService:
             return "\n".join(lines)
 
         if cmd == "/link":
-            if not arg:
-                return "Cú pháp đúng: /link MA_LIEN_KET (lấy mã tại Dashboard DATARIN)."
-            try:
-                user = await self.auth.complete_telegram_link(
-                    code=arg, telegram_id=tg_id, telegram_username=tg_username
-                )
-                return (
-                    f"Liên kết thành công tài khoản DATARIN: {user['username']} ({user['email']}).\n"
-                    "Bạn đã có thể nhận gói Free hoặc kích hoạt gói trả phí ngay trên Dashboard."
-                )
-            except DatarinError as exc:
-                return f"Lỗi: {exc.message}"
+            if not args:
+                return "Cú pháp đúng: /link <username> <MA_LIEN_KET> hoặc /link <MA_LIEN_KET> (lấy mã tại trang Đăng ký hoặc Dashboard)."
+            # Accept both `/link CODE` and `/link username CODE` seamlessly!
+            link_code = args[-1] if len(args) >= 2 else args[0]
+            return await self._complete_link_reply(
+                raw_code=link_code, tg_id=tg_id, tg_username=tg_username
+            )
 
         user = await self._find_user_by_tg(tg_id)
         if not user:

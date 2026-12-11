@@ -4,19 +4,19 @@
 {% block content %}
 <section class="section" style="padding-top:20px;">
   <div class="container">
-    <div class="flex-between mb-2">
+    <div class="flex-between mb-2" style="flex-wrap:wrap;gap:10px;">
       <div>
-        <h1 style="margin:0;font-size:1.5rem;">Trung tâm Quản trị DATARIN</h1>
-        <div class="subtle">Phân quyền: <strong id="admin-role-badge">{{ current_user.role }}</strong> · Mọi thao tác nhạy cảm đều yêu cầu xác thực lại &amp; ghi Audit Log.</div>
+        <h1 style="margin:0;font-size:1.45rem;">Quản trị DATARIN</h1>
+        <div class="subtle">Quyền: <strong id="admin-role-badge">{{ current_user.role }}</strong> · Thao tác nhạy cảm yêu cầu xác thực lại (15 phút).</div>
       </div>
-      <div class="flex-row">
+      <div class="flex-row" style="flex-wrap:wrap;">
         <button type="button" class="btn btn-sm" id="admin-reauth-btn">
           <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-lock"></use></svg>
-          <span>Xác thực lại (15 phút)</span>
+          <span>Xác thực lại</span>
         </button>
         <button type="button" class="btn btn-sm btn-primary" id="admin-tick-btn">
           <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-gear"></use></svg>
-          <span>Chạy Scheduler Tick</span>
+          <span>Chạy Tick</span>
         </button>
         <button type="button" class="btn btn-sm" id="admin-refresh-btn">
           <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-refresh"></use></svg>
@@ -25,65 +25,64 @@
       </div>
     </div>
 
-    <!-- KPI Grid -->
-    <div class="grid grid-4 mb-2" id="admin-kpi-grid">
-      <div class="card"><div class="subtle">Người dùng (Tổng / Active / Free / Paid)</div><div class="kpi-val" id="ak-users">—</div></div>
-      <div class="card"><div class="subtle">Tổng Database &amp; Dung lượng</div><div class="kpi-val" id="ak-dbs">—</div></div>
-      <div class="card"><div class="subtle">Tổng Dòng Đọc / Ghi (Engine)</div><div class="kpi-val" id="ak-rw">—</div></div>
-      <div class="card"><div class="subtle">Doanh thu thực (Ngày / Tháng / Năm)</div><div class="kpi-val text-accent" id="ak-rev">—</div></div>
-    </div>
+    <!-- TAB 1: Overview & Ops (KPI Grid lives ONLY here — zero repetition across other tabs) -->
+    <div id="atab-ops" class="tab-panel active">
+      <div class="grid grid-4 mb-2" id="admin-kpi-grid">
+        <div class="card"><div class="subtle">Người dùng (Tổng / Active / Free / Paid)</div><div class="kpi-val" id="ak-users">—</div></div>
+        <div class="card"><div class="subtle">Tổng Database &amp; Dung lượng</div><div class="kpi-val" id="ak-dbs">—</div></div>
+        <div class="card"><div class="subtle">Tổng Dòng Đọc / Ghi</div><div class="kpi-val" id="ak-rw">—</div></div>
+        <div class="card"><div class="subtle">Doanh thu (Ngày / Tháng / Năm)</div><div class="kpi-val text-accent" id="ak-rev">—</div></div>
+      </div>
 
-    <!-- TAB: Turso Sources (Tabs live directly in the fixed bottom screen dock) -->
-    <div id="atab-sources" class="tab-panel active">
+      <div class="grid grid-2 mb-2">
+        <div class="card">
+          <h3 class="card-title">Sức khỏe hệ thống &amp; Bảo trì</h3>
+          <div class="flex-row mb-2">
+            <button type="button" class="btn btn-sm" id="toggle-free-btn">Bật/Tắt gói Free</button>
+            <button type="button" class="btn btn-sm btn-danger" id="toggle-maint-btn">Bật/Tắt Bảo trì</button>
+          </div>
+          <div id="admin-health-box" class="subtle"></div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Đăng thông báo hệ thống</h3>
+          <form id="create-ann-form">
+            <div class="field"><label>Tiêu đề</label><input id="ann-title" type="text" required /></div>
+            <div class="field"><label>Nội dung</label><textarea id="ann-body" rows="2" required></textarea></div>
+            <div class="field"><label>Mức độ</label><select id="ann-lvl"><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="MAINTENANCE">MAINTENANCE</option></select></div>
+            <button type="submit" class="btn btn-primary btn-sm">Đăng thông báo</button>
+          </form>
+        </div>
+      </div>
+
       <div class="card mb-2">
-        <h3 class="card-title">Thêm nguồn Turso mới (Không cần deploy lại Render — Mã hóa AES-256-GCM)</h3>
-        <form id="add-source-form" class="grid grid-3">
-          <div class="field"><label>Mã nguồn (code)</label><input id="src-code" type="text" required placeholder="turso-pool-08" /></div>
-          <div class="field"><label>Tên hiển thị</label><input id="src-name" type="text" required placeholder="Customer Cluster Pool 08" /></div>
-          <div class="field"><label>Turso Org Slug</label><input id="src-org" type="text" required placeholder="my-commercial-org" /></div>
-          <div class="field"><label>Group Name</label><input id="src-group" type="text" value="default" /></div>
-          <div class="field"><label>Platform API Token (chỉ nhập &amp; mã hóa, không hiển thị lại)</label><input id="src-ptok" type="password" placeholder="eyJhbGci..." /></div>
-          <div class="field"><label>Group Auth Token (tùy chọn)</label><input id="src-gtok" type="password" placeholder="eyJhbGci..." /></div>
-          <div class="field"><label>Dung lượng tổng (MB)</label><input id="src-mb" type="number" value="9216" min="64" /></div>
-          <div class="field"><label>Số DB tối đa</label><input id="src-maxdb" type="number" value="100" min="1" /></div>
-          <div class="field"><label>Chế độ</label>
-            <select id="src-mode">
-              <option value="TURSO_CLOUD">TURSO_CLOUD</option>
-              <option value="LOCAL_SQLITE">LOCAL_SQLITE (Dev Only)</option>
-            </select>
-          </div>
-          <div class="field" style="grid-column:1 / -1;">
-            <label class="flex-row" style="cursor:pointer;">
-              <input id="src-commercial" type="checkbox" checked />
-              <span>Đã xác minh quyền sử dụng thương mại và hạn mức cấp phát hợp lệ từ nhà cung cấp</span>
-            </label>
-          </div>
-          <div class="field">
-            <button type="submit" class="btn btn-primary">+ Kiểm tra kết nối &amp; Lưu mã hóa</button>
-          </div>
-        </form>
+        <h3 class="card-title">Hàng đợi tác vụ bền vững</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Loại</th><th>Trạng thái</th><th>Lần thử</th><th>Chạy sau</th><th>Lỗi gần nhất</th></tr></thead>
+            <tbody id="admin-tasks-tbody"></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
-        <h3 class="card-title">Danh sách nguồn Turso khách hàng</h3>
+        <h3 class="card-title">Bản sao lưu toàn hệ thống</h3>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>Mã / Tên</th><th>Org / Group</th><th>Trạng thái</th><th>Kết nối</th><th>DBs</th><th>Dung lượng (Cam kết/Tổng)</th><th>Token</th><th>Thao tác</th></tr>
-            </thead>
-            <tbody id="admin-sources-tbody"></tbody>
+            <thead><tr><th>ID</th><th>User</th><th>DB</th><th>Loại</th><th>Trạng thái</th><th>Kho</th><th>Verified</th><th>Giữ đến</th></tr></thead>
+            <tbody id="admin-backups-tbody"></tbody>
           </table>
         </div>
       </div>
     </div>
 
-    <!-- TAB: Users & RBAC -->
+    <!-- TAB 2: Users, RBAC, Free Review, IPs, Sessions & Tokens -->
     <div id="atab-users" class="tab-panel">
       <div class="card mb-2">
-        <div class="flex-between mb-2">
-          <h3 class="card-title" style="margin:0;">Quản lý người dùng, RBAC, Free Override &amp; Điều chỉnh số dư</h3>
+        <div class="flex-between mb-2" style="flex-wrap:wrap;gap:8px;">
+          <h3 class="card-title" style="margin:0;">Người dùng, RBAC, Free Override &amp; Số dư</h3>
           <div class="flex-row">
-            <input id="admin-user-search" type="text" placeholder="Tìm email / username..." style="max-width:220px;" />
+            <input id="admin-user-search" type="text" placeholder="Tìm email / username..." style="max-width:210px;" />
             <button type="button" class="btn btn-sm" id="admin-user-search-btn">Tìm</button>
           </div>
         </div>
@@ -95,8 +94,8 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3 class="card-title">Lịch sử &amp; hàng đợi xét duyệt gói Free (Chống khóa oan chung IP)</h3>
+      <div class="card mb-2">
+        <h3 class="card-title">Xét duyệt gói Free (Chống khóa oan chung IP)</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Thời gian</th><th>User ID</th><th>Telegram ID</th><th>IP</th><th>Trạng thái</th><th>Lý do</th></tr></thead>
@@ -104,13 +103,52 @@
           </table>
         </div>
       </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 class="card-title">Quản lý IP</h3>
+          <form id="ip-rule-form" class="flex-row mb-2" style="flex-wrap:wrap;">
+            <input id="ip-addr" type="text" placeholder="203.0.113.5" required style="max-width:150px;" />
+            <select id="ip-status" style="max-width:125px;">
+              <option value="NORMAL">NORMAL</option>
+              <option value="WATCHLIST">WATCHLIST</option>
+              <option value="BLOCKED">BLOCKED</option>
+              <option value="ALLOWLISTED">ALLOWLISTED</option>
+            </select>
+            <input id="ip-note" type="text" placeholder="Ghi chú" style="max-width:140px;" />
+            <button type="submit" class="btn btn-sm btn-primary">Lưu</button>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>IP</th><th>Trạng thái</th><th>Accounts</th><th>Free</th><th>Ghi chú</th></tr></thead>
+              <tbody id="admin-ips-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Phiên đăng nhập &amp; API Tokens</h3>
+          <div class="table-wrap mb-2">
+            <table>
+              <thead><tr><th>User</th><th>Thiết bị / IP</th><th>Hết hạn</th><th></th></tr></thead>
+              <tbody id="admin-sessions-tbody"></tbody>
+            </table>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>User</th><th>Token Prefix</th><th>Quyền</th><th></th></tr></thead>
+              <tbody id="admin-tokens-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <!-- TAB: Commerce (Orders, Tx, Plans, Addons, Coupons) -->
+    <!-- TAB 3: Commerce (Plans, Coupons, Orders, Transactions) -->
     <div id="atab-commerce" class="tab-panel">
       <div class="grid grid-2 mb-2">
         <div class="card">
-          <h3 class="card-title">Quản lý gói dịch vụ (Không ảnh hưởng gói cũ đã thanh toán)</h3>
+          <h3 class="card-title">Quản lý gói dịch vụ</h3>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Gói</th><th>Giá VNĐ</th><th>MB</th><th>Đọc / Ghi</th><th>DB</th><th>Ngày</th><th></th></tr></thead>
@@ -144,7 +182,7 @@
       </div>
 
       <div class="card">
-        <h3 class="card-title">Giao dịch tài chính (Integer VNĐ — Audit đầy đủ)</h3>
+        <h3 class="card-title">Giao dịch tài chính (VNĐ)</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Thời gian</th><th>User</th><th>Loại</th><th>Số tiền</th><th>Số dư sau</th><th>Mô tả / Lý do</th></tr></thead>
@@ -154,94 +192,52 @@
       </div>
     </div>
 
-    <!-- TAB: Ops, Backups, Queue, Config -->
-    <div id="atab-ops" class="tab-panel">
-      <div class="grid grid-2 mb-2">
-        <div class="card">
-          <h3 class="card-title">Cấu hình vận hành &amp; Bảo trì</h3>
-          <div class="flex-row mb-2">
-            <button type="button" class="btn btn-sm" id="toggle-free-btn">Bật/Tắt gói Free</button>
-            <button type="button" class="btn btn-sm btn-danger" id="toggle-maint-btn">Bật/Tắt Bảo trì</button>
+    <!-- TAB 4: Infrastructure (Turso Sources + Security & Audit Logs) -->
+    <div id="atab-sources" class="tab-panel">
+      <div class="card mb-2">
+        <h3 class="card-title">Thêm nguồn Turso mới (Mã hóa AES-256-GCM — không cần deploy lại)</h3>
+        <form id="add-source-form" class="grid grid-3">
+          <div class="field"><label>Mã nguồn</label><input id="src-code" type="text" required placeholder="turso-pool-08" /></div>
+          <div class="field"><label>Tên hiển thị</label><input id="src-name" type="text" required placeholder="Customer Pool 08" /></div>
+          <div class="field"><label>Turso Org Slug</label><input id="src-org" type="text" required placeholder="my-commercial-org" /></div>
+          <div class="field"><label>Group Name</label><input id="src-group" type="text" value="default" /></div>
+          <div class="field"><label>Platform API Token</label><input id="src-ptok" type="password" placeholder="eyJhbGci..." /></div>
+          <div class="field"><label>Group Auth Token (tùy chọn)</label><input id="src-gtok" type="password" placeholder="eyJhbGci..." /></div>
+          <div class="field"><label>Dung lượng tổng (MB)</label><input id="src-mb" type="number" value="9216" min="64" /></div>
+          <div class="field"><label>Số DB tối đa</label><input id="src-maxdb" type="number" value="100" min="1" /></div>
+          <div class="field"><label>Chế độ</label>
+            <select id="src-mode">
+              <option value="TURSO_CLOUD">TURSO_CLOUD</option>
+              <option value="LOCAL_SQLITE">LOCAL_SQLITE (Dev Only)</option>
+            </select>
           </div>
-          <div id="admin-health-box" class="subtle"></div>
-        </div>
-
-        <div class="card">
-          <h3 class="card-title">Đăng thông báo hệ thống</h3>
-          <form id="create-ann-form">
-            <div class="field"><label>Tiêu đề</label><input id="ann-title" type="text" required /></div>
-            <div class="field"><label>Nội dung</label><textarea id="ann-body" rows="2" required></textarea></div>
-            <div class="field"><label>Mức độ</label><select id="ann-lvl"><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="MAINTENANCE">MAINTENANCE</option></select></div>
-            <button type="submit" class="btn btn-primary btn-sm">Đăng thông báo</button>
-          </form>
-        </div>
+          <div class="field" style="grid-column:1 / -1;">
+            <label class="flex-row" style="cursor:pointer;">
+              <input id="src-commercial" type="checkbox" checked />
+              <span>Đã xác minh quyền sử dụng thương mại và hạn mức cấp phát hợp lệ từ nhà cung cấp</span>
+            </label>
+          </div>
+          <div class="field">
+            <button type="submit" class="btn btn-primary btn-sm">+ Kiểm tra &amp; Lưu mã hóa</button>
+          </div>
+        </form>
       </div>
 
       <div class="card mb-2">
-        <h3 class="card-title">Hàng đợi tác vụ bền vững (Turso 03)</h3>
+        <h3 class="card-title">Danh sách nguồn Turso khách hàng</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>ID</th><th>Loại</th><th>Trạng thái</th><th>Lần thử</th><th>Chạy sau</th><th>Lỗi gần nhất</th></tr></thead>
-            <tbody id="admin-tasks-tbody"></tbody>
+            <thead>
+              <tr><th>Mã / Tên</th><th>Org / Group</th><th>Trạng thái</th><th>Kết nối</th><th>DBs</th><th>Dung lượng</th><th>Token</th><th>Thao tác</th></tr>
+            </thead>
+            <tbody id="admin-sources-tbody"></tbody>
           </table>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3 class="card-title">Bản sao lưu toàn hệ thống</h3>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>User</th><th>DB</th><th>Loại</th><th>Trạng thái</th><th>Kho</th><th>Verified</th><th>Giữ đến</th></tr></thead>
-            <tbody id="admin-backups-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB: Security, IP, Sessions, Tokens, Logs -->
-    <div id="atab-security" class="tab-panel">
-      <div class="grid grid-2 mb-2">
-        <div class="card">
-          <h3 class="card-title">Quản lý IP</h3>
-          <form id="ip-rule-form" class="flex-row mb-2">
-            <input id="ip-addr" type="text" placeholder="203.0.113.5" required style="max-width:160px;" />
-            <select id="ip-status" style="max-width:130px;">
-              <option value="NORMAL">NORMAL</option>
-              <option value="WATCHLIST">WATCHLIST</option>
-              <option value="BLOCKED">BLOCKED</option>
-              <option value="ALLOWLISTED">ALLOWLISTED</option>
-            </select>
-            <input id="ip-note" type="text" placeholder="Ghi chú" style="max-width:160px;" />
-            <button type="submit" class="btn btn-sm btn-primary">Lưu</button>
-          </form>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>IP</th><th>Trạng thái</th><th>Accounts</th><th>Free Claims</th><th>Ghi chú</th></tr></thead>
-              <tbody id="admin-ips-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3 class="card-title">Phiên đăng nhập &amp; API Tokens</h3>
-          <div class="table-wrap mb-2">
-            <table>
-              <thead><tr><th>User</th><th>Thiết bị / IP</th><th>Hết hạn</th><th></th></tr></thead>
-              <tbody id="admin-sessions-tbody"></tbody>
-            </table>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>User</th><th>Token Prefix</th><th>Quyền</th><th></th></tr></thead>
-              <tbody id="admin-tokens-tbody"></tbody>
-            </table>
-          </div>
         </div>
       </div>
 
       <div class="grid grid-2">
         <div class="card">
-          <h3 class="card-title">Nhật ký bảo mật (Security Logs)</h3>
+          <h3 class="card-title">Nhật ký bảo mật</h3>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Thời gian</th><th>Mức</th><th>Sự kiện</th><th>IP</th><th>Chi tiết</th></tr></thead>
@@ -250,7 +246,7 @@
           </div>
         </div>
         <div class="card">
-          <h3 class="card-title">Nhật ký kiểm toán (Admin Audit Logs)</h3>
+          <h3 class="card-title">Nhật ký kiểm toán (Audit Logs)</h3>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Thời gian</th><th>Actor</th><th>Hành động</th><th>Đối tượng</th><th>Lý do</th></tr></thead>
@@ -269,9 +265,9 @@
   <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-arrow-left"></use></svg>
   <span>Dashboard</span>
 </a>
-<button type="button" class="dock-btn active" data-atab="sources">
-  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-storage"></use></svg>
-  <span>Nguồn DB</span>
+<button type="button" class="dock-btn active" data-atab="ops">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
+  <span>Tổng quan</span>
 </button>
 <button type="button" class="dock-btn" data-atab="users">
   <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-key"></use></svg>
@@ -281,13 +277,9 @@
   <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg>
   <span>Đơn/Gói</span>
 </button>
-<button type="button" class="dock-btn" data-atab="ops">
-  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-gear"></use></svg>
-  <span>Vận hành</span>
-</button>
-<button type="button" class="dock-btn" data-atab="security">
-  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-shield"></use></svg>
-  <span>Bảo mật</span>
+<button type="button" class="dock-btn" data-atab="sources">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-storage"></use></svg>
+  <span>Hệ thống</span>
 </button>
 {% endblock %}
 

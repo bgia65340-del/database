@@ -126,6 +126,13 @@ class Settings:
             object.__setattr__(self, "backup_chunk_size_bytes", max_part)
         if self.backup_retention_hours < 72:
             object.__setattr__(self, "backup_retention_hours", 72)
+        clean_bot = (self.telegram_bot_username or "DatarinCloudBot").strip().lstrip("@")
+        object.__setattr__(self, "telegram_bot_username", clean_bot or "DatarinCloudBot")
+
+    @property
+    def has_real_telegram_bot(self) -> bool:
+        tok = (self.telegram_bot_token or "").strip()
+        return bool(tok) and not tok.startswith("CHANGE_ME") and ":" in tok
 
     @property
     def is_production(self) -> bool:
@@ -143,6 +150,8 @@ class Settings:
             "database_api_base_url": self.database_api_base_url,
             "turnstile_site_key": self.turnstile_site_key,
             "telegram_bot_username": self.telegram_bot_username,
+            "telegram_bot_configured": self.has_real_telegram_bot,
+            "dev_telegram_mock": (not self.is_production) and (not self.has_real_telegram_bot),
             "free_plan_storage_mb": self.free_plan_storage_mb,
             "free_plan_duration_days": self.free_plan_duration_days,
             "backup_retention_hours": self.backup_retention_hours,

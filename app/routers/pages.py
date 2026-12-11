@@ -20,10 +20,12 @@ router = APIRouter(tags=["pages"])
 
 
 def _base_ctx(request: Request, container: AppContainer, ctx: Optional[AuthContext], page: str) -> dict:
+    pub = container.settings.public_config()
+    pub["telegram_bot_username"] = container.telegram.bot_username
     return {
         "request": request,
         "page": page,
-        "pub": container.settings.public_config(),
+        "pub": pub,
         "current_user": container.auth._public_user_dict(ctx.user) if ctx else None,
         "csrf_token": ctx.session["csrf_token"] if ctx else "",
     }

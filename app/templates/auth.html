@@ -7,16 +7,14 @@
 {% endblock %}
 
 {% block content %}
-<section class="section">
-  <div class="container" style="max-width:480px;">
+<section class="section" style="padding-top:28px;">
+  <div class="container" style="max-width:500px;">
     <div class="card">
-      <div class="tabs">
-        <button type="button" class="tab-btn active" data-auth-tab="login">Đăng nhập</button>
-        <button type="button" class="tab-btn" data-auth-tab="register">Tạo tài khoản</button>
-      </div>
-
-      <!-- Login Form -->
+      <!-- Login Form (No Cloudflare Turnstile required; seamless 2FA step-2) -->
       <form id="login-form" class="tab-panel active" data-next="{{ next_url }}">
+        <h2 style="margin:0 0 6px;font-size:1.35rem;">Đăng nhập</h2>
+        <p class="subtle mb-2">Đăng nhập nhanh không cần captcha — hỗ trợ xác thực hai lớp (2FA).</p>
+
         <div class="field">
           <label for="login-id">Email hoặc Tên người dùng</label>
           <input id="login-id" type="text" required autocomplete="username" placeholder="you@domain.com" />
@@ -25,47 +23,111 @@
           <label for="login-pw">Mật khẩu</label>
           <input id="login-pw" type="password" required autocomplete="current-password" />
         </div>
-        <div id="login-2fa-wrap" class="field hidden">
-          <label for="login-totp">Mã xác thực 2FA (6 số hoặc Recovery Code)</label>
-          <input id="login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" />
+
+        <div id="login-2fa-wrap" class="hidden mb-2" style="padding:12px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-elev);">
+          <div class="subtle mb-1" style="color:var(--text);">
+            <strong>Xác thực hai lớp (2FA):</strong> Nhập mã 6 số từ Google Authenticator / Authy hoặc mã khôi phục (vd: <code>AB12-CD34</code>).
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="login-totp">Mã 2FA hoặc Recovery Code</label>
+            <input id="login-totp" type="text" autocomplete="one-time-code" placeholder="123456 hoặc AB12-CD34" />
+          </div>
         </div>
-        <div class="field">
-          {% if pub.turnstile_site_key %}
-            <div class="cf-turnstile" data-sitekey="{{ pub.turnstile_site_key }}" data-callback="onLoginTurnstile"></div>
-          {% else %}
-            <div class="subtle">Turnstile chế độ nội bộ (Dev/Test).</div>
-          {% endif %}
-        </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;">Đăng nhập an toàn</button>
+
+        <button id="login-submit-btn" type="submit" class="btn btn-primary" style="width:100%;">Đăng nhập</button>
+        <p class="subtle mt-2" style="text-align:center;">
+          Chưa có tài khoản? <a href="#register" data-auth-switch="register">Tạo tài khoản mới</a>
+        </p>
       </form>
 
-      <!-- Register Form -->
+      <!-- Register Form with Integrated Telegram Start Link & /link user code -->
       <form id="register-form" class="tab-panel">
+        <h2 style="margin:0 0 6px;font-size:1.35rem;">Tạo tài khoản DATARIN</h2>
+        <p class="subtle mb-2">Liên kết Telegram ngay trong lúc đăng ký để nhận gói Free và sao lưu tự động.</p>
+
         <div class="field">
           <label for="reg-email">Email</label>
           <input id="reg-email" type="email" required autocomplete="email" placeholder="dev@example.com" />
         </div>
         <div class="field">
-          <label for="reg-user">Tên người dùng (3–30 ký tự)</label>
+          <label for="reg-user">Tên người dùng (3–30 ký tự, chữ/số/_)</label>
           <input id="reg-user" type="text" required autocomplete="username" placeholder="nguyen_dev" />
         </div>
         <div class="field">
           <label for="reg-pw">Mật khẩu (tối thiểu 8 ký tự, gồm chữ &amp; số)</label>
           <input id="reg-pw" type="password" required autocomplete="new-password" />
         </div>
-        <div class="field">
-          {% if pub.turnstile_site_key %}
-            <div class="cf-turnstile" data-sitekey="{{ pub.turnstile_site_key }}" data-callback="onRegTurnstile"></div>
-          {% else %}
-            <div class="subtle">Turnstile chế độ nội bộ (Dev/Test).</div>
+
+        <!-- Inline Telegram Linking Box right inside Registration -->
+        <div id="reg-tg-box" class="mb-2" style="padding:14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-elev);">
+          <div class="flex-between mb-1">
+            <strong style="font-size:0.9rem;">Liên kết Telegram (@<span id="reg-tg-bot-name">{{ pub.telegram_bot_username }}</span>)</strong>
+            <span id="reg-tg-badge" class="badge badge-yellow">Chưa xác minh</span>
+          </div>
+          <p class="subtle" style="margin:0 0 10px;font-size:0.82rem;">
+            Nhấn <strong>Mở Telegram</strong> để nhảy thẳng vào bot và bấm Start, hoặc copy lệnh dưới gửi tới bot:
+          </p>
+          <div class="mono" id="reg-tg-cmd-preview" style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);font-size:0.82rem;word-break:break-all;margin-bottom:10px;">
+            Đang tạo mã liên kết...
+          </div>
+          <div class="flex-row" style="flex-wrap:wrap;gap:8px;">
+            <a id="reg-tg-start-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+              <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-telegram"></use></svg>
+              <span>Mở Telegram (Start Link)</span>
+            </a>
+            <button type="button" id="reg-tg-copy-btn" class="btn btn-sm">
+              <span>Copy /link</span>
+            </button>
+            <button type="button" id="reg-tg-check-btn" class="btn btn-sm btn-ghost">
+              <svg class="drn-ic drn-ic-silver" aria-hidden="true"><use href="/static/svg/icons.svg#drn-refresh"></use></svg>
+              <span>Kiểm tra</span>
+            </button>
+            <button type="button" id="reg-tg-regen-btn" class="btn btn-sm btn-ghost">Đổi mã</button>
+          </div>
+          {% if pub.dev_telegram_mock %}
+          <div class="mt-2" style="padding-top:8px;border-top:1px dashed var(--border);">
+            <div class="subtle" style="font-size:0.78rem;margin-bottom:6px;">
+              Local Dev (chưa đặt <code>TELEGRAM_BOT_TOKEN</code>): có thể xác minh mô phỏng ngay tại đây.
+            </div>
+            <button type="button" id="reg-tg-dev-sim-btn" class="btn btn-sm">Xác minh Telegram thử (Local Dev)</button>
+          </div>
           {% endif %}
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;">Đăng ký tài khoản DATARIN</button>
-        <p class="subtle mt-1">Bằng việc đăng ký, bạn đồng ý với <a href="/legal#terms">Điều khoản</a> và <a href="/legal#privacy">Chính sách bảo mật</a>.</p>
+
+        {% if pub.turnstile_site_key %}
+        <div class="field">
+          <div class="cf-turnstile" data-sitekey="{{ pub.turnstile_site_key }}" data-callback="onRegTurnstile"></div>
+        </div>
+        {% endif %}
+
+        <button type="submit" class="btn btn-primary" style="width:100%;">Tạo tài khoản DATARIN</button>
+        <p class="subtle mt-2" style="text-align:center;">
+          Đã có tài khoản? <a href="#login" data-auth-switch="login">Đăng nhập</a> ·
+          <a href="/legal#terms">Điều khoản</a>
+        </p>
       </form>
     </div>
   </div>
 </section>
+{% endblock %}
+
+{% block bottom_dock %}
+<a href="/" class="dock-btn">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-spark"></use></svg>
+  <span>Trang chủ</span>
+</a>
+<button type="button" class="dock-btn active" data-auth-tab="login">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-lock"></use></svg>
+  <span>Đăng nhập</span>
+</button>
+<button type="button" class="dock-btn" data-auth-tab="register">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-bolt"></use></svg>
+  <span>Đăng ký</span>
+</button>
+<a href="/docs" class="dock-btn">
+  <svg class="drn-ic" aria-hidden="true"><use href="/static/svg/icons.svg#drn-read"></use></svg>
+  <span>Tài liệu</span>
+</a>
 {% endblock %}
 
 {% block scripts %}

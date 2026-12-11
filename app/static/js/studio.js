@@ -22,16 +22,17 @@ document.addEventListener("DOMContentLoaded", () => {
     window.location.href = `/api/v1/databases/${encodeURIComponent(dbId)}/export?fmt=csv&table_name=${encodeURIComponent(t)}`;
   });
 
-  // Tabs (pinned in fixed bottom dock)
+  // Tabs (streamlined 3-tab Studio in fixed bottom dock)
   const tabs = document.querySelectorAll("#drn-bottom-dock [data-stab]");
   function setTab(name) {
     tabs.forEach((b) => b.classList.toggle("active", b.getAttribute("data-stab") === name));
     document.querySelectorAll('[id^="stab-"]').forEach((p) => p.classList.remove("active"));
-    document.getElementById("stab-" + name).classList.add("active");
+    const target = document.getElementById("stab-" + name);
+    if (target) target.classList.add("active");
     window.scrollTo({ top: 0, behavior: "smooth" });
+    if (name === "sql") loadHistory();
     if (name === "tables") loadTables();
-    if (name === "history") loadHistory();
-    if (name === "backups") loadBackups();
+    if (name === "files") loadBackups();
   }
   tabs.forEach((b) => b.addEventListener("click", () => setTab(b.getAttribute("data-stab"))));
 
@@ -116,6 +117,7 @@ document.addEventListener("DOMContentLoaded", () => {
         wrap.innerHTML = `<div class="alert alert-info" style="margin:12px;">Thực thi thành công (${r0.statement_kind}). Số dòng bị ảnh hưởng: ${r0.affected_row_count}.</div>`;
       }
       await loadDbMeta();
+      await loadHistory();
     } catch (err) {
       errBox.textContent = `${err.code || "SQL_ERROR"}: ${err.message}`;
       errBox.classList.remove("hidden");
@@ -149,6 +151,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       toast("Đã đổi tên database.");
       await loadDbMeta();
+      await loadHistory();
     } catch (err) { toast(err.message, true); }
   });
 
@@ -172,8 +175,10 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadBackups();
     } catch (err) { toast(err.message, true); }
   }
-  document.getElementById("studio-backup-btn").addEventListener("click", doBackup);
-  document.getElementById("stab-create-backup-btn").addEventListener("click", doBackup);
+  const topBkpBtn = document.getElementById("studio-backup-btn");
+  if (topBkpBtn) topBkpBtn.addEventListener("click", doBackup);
+  const tabBkpBtn = document.getElementById("stab-create-backup-btn");
+  if (tabBkpBtn) tabBkpBtn.addEventListener("click", doBackup);
 
   document.getElementById("studio-delete-btn").addEventListener("click", async () => {
     if (!dbMeta) return;
@@ -365,6 +370,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await apiFetch(`/api/v1/databases/${encodeURIComponent(dbId)}/import`, { method: "POST", body: fd });
       toast(`Import thành công! ${res.imported_rows} dòng, ${res.executed_statements} câu lệnh.`);
       await loadDbMeta();
+      await loadHistory();
       await loadTables();
     } catch (err) { toast(err.message, true); }
   });
@@ -427,4 +433,5 @@ document.addEventListener("DOMContentLoaded", () => {
   syncHighlight();
   loadDbMeta();
   loadTables();
+  loadHistory();
 });

@@ -24,6 +24,7 @@ class RegisterBody(BaseModel):
     username: str
     password: str
     turnstile_token: Optional[str] = None
+    telegram_prelink_code: Optional[str] = None
 
 
 class LoginBody(BaseModel):
@@ -72,6 +73,7 @@ async def register(
         username=body.username,
         password=body.password,
         turnstile_token=body.turnstile_token,
+        telegram_prelink_code=body.telegram_prelink_code,
         ip_address=ip,
         user_agent=ua,
         request_id=req_id,

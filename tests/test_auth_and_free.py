@@ -100,27 +100,155 @@ async def test_2fa_totp_setup_and_login_enforcement(app_env):
         json={"totp_code": code},
     )
     assert enable.status_code == 200
-    assert len(enable.json()["recovery_codes"]) == 8
+    recovery_codes = enable.json()["recovery_codes"]
+    assert len(recovery_codes) == 8
 
-    # Login without 2FA -> TWO_FACTOR_REQUIRED
+    # Login WITHOUT Cloudflare Turnstile and without 2FA -> TWO_FACTOR_REQUIRED (never TURNSTILE_FAILED!)
     no_code = await client.post(
         "/api/v1/auth/login",
-        json={"identifier": "twofa@example.com", "password": "StrongPass123", "turnstile_token": "ok_1234567890"},
+        json={"identifier": "twofa@example.com", "password": "StrongPass123"},
     )
     assert no_code.status_code == 401
     assert no_code.json()["error"]["code"] == "TWO_FACTOR_REQUIRED"
 
-    # Login with valid TOTP -> 200 OK
+    # Step 2: Login WITHOUT Turnstile + valid TOTP (even with space formatting) -> 200 OK!
+    raw_code = _totp_at(secret, int(time.time()) // 30)
     ok_login = await client.post(
         "/api/v1/auth/login",
         json={
             "identifier": "twofa@example.com",
             "password": "StrongPass123",
-            "totp_code": _totp_at(secret, int(time.time()) // 30),
-            "turnstile_token": "ok_1234567890",
+            "totp_code": f"{raw_code[:3]} {raw_code[3:]}",
         },
     )
     assert ok_login.status_code == 200
+
+    # Login with recovery code (lowercase without hyphen) -> 200 OK & one-time burn!
+    rec_plain = recovery_codes[0].replace("-", "").lower()
+    rec_login = await client.post(
+        "/api/v1/auth/login",
+        json={
+            "identifier": "twofa@example.com",
+            "password": "StrongPass123",
+            "totp_code": rec_plain,
+        },
+    )
+    assert rec_login.status_code == 200
+
+    rec_reuse = await client.post(
+        "/api/v1/auth/login",
+        json={
+            "identifier": "twofa@example.com",
+            "password": "StrongPass123",
+            "totp_code": rec_plain,
+        },
+    )
+    assert rec_reuse.status_code == 401
+
+    # Disable 2FA -> subsequent login works with password alone (no 2FA, no Turnstile)
+    dis = await client.post(
+        "/api/v1/auth/2fa/disable",
+        headers={"X-CSRF-Token": csrf, "Cookie": f"datarin_session={cookies['datarin_session']}"},
+        json={"password": "StrongPass123", "totp_code": _totp_at(secret, int(time.time()) // 30)},
+    )
+    assert dis.status_code == 200
+    after_dis = await client.post(
+        "/api/v1/auth/login",
+        json={"identifier": "twofa@example.com", "password": "StrongPass123"},
+    )
+    assert after_dis.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_telegram_start_link_prelink_registration_and_link_user_code(app_env):
+    _, client, settings = app_env
+
+    # 1. Pre-registration Start Link flow right inside /auth#register
+    pre = await client.post("/api/v1/telegram/prelink-code", json={"username": "tg_reg_user"})
+    assert pre.status_code == 200
+    pdata = pre.json()
+    assert pdata["start_link_url"].startswith(f"https://t.me/{pdata['bot_username']}?start=link_")
+    assert pdata["command_with_user"] == f"/link tg_reg_user {pdata['code']}"
+
+    st_before = await client.get(f"/api/v1/telegram/prelink-status?code={pdata['code']}")
+    assert st_before.status_code == 200 and st_before.json()["verified"] is False
+
+    # User taps Start Link in Telegram -> Telegram sends `/start link_<CODE>`
+    wh_start = await client.post(
+        "/api/v1/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": settings.telegram_webhook_secret},
+        json={
+            "message": {
+                "chat": {"id": 880001},
+                "from": {"id": 880001, "username": "tg_newcomer"},
+                "text": f"/start link_{pdata['code']}",
+            }
+        },
+    )
+    assert wh_start.status_code == 200
+    assert "xác minh telegram thành công" in wh_start.json()["reply"].lower()
+
+    st_after = await client.get(f"/api/v1/telegram/prelink-status?code={pdata['code']}")
+    assert st_after.status_code == 200 and st_after.json()["verified"] is True
+    assert st_after.json()["telegram_username"] == "tg_newcomer"
+
+    # Register account with prelink code -> Telegram is ALREADY linked immediately!
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "tgreg@example.com",
+            "username": "tg_reg_user",
+            "password": "StrongPass123",
+            "turnstile_token": "ok_1234567890",
+            "telegram_prelink_code": pdata["code"],
+        },
+    )
+    assert reg.status_code == 200
+    assert reg.json()["user"]["telegram_linked"] is True
+    assert reg.json()["user"]["telegram_username"] == "tg_newcomer"
+
+    # 2. Logged-in user linking via `/link <username> <CODE>` (2-arg format!)
+    reg2 = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "tg2@example.com",
+            "username": "link_two_args",
+            "password": "StrongPass123",
+            "turnstile_token": "ok_1234567890",
+        },
+    )
+    assert reg2.status_code == 200
+    csrf2, ck2 = reg2.json()["csrf_token"], dict(reg2.cookies)
+    client.cookies.clear()
+    lc = await client.post(
+        "/api/v1/telegram/link-code",
+        headers={"X-CSRF-Token": csrf2, "Cookie": f"datarin_session={ck2['datarin_session']}"},
+    )
+    assert lc.status_code == 200
+    ldata = lc.json()
+    assert ldata["command_with_user"] == f"/link link_two_args {ldata['code']}"
+    assert ldata["start_link_url"].endswith(f"?start=link_{ldata['code']}")
+
+    wh_two = await client.post(
+        "/api/v1/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": settings.telegram_webhook_secret},
+        json={
+            "message": {
+                "chat": {"id": 880002},
+                "from": {"id": 880002, "username": "two_arg_tg"},
+                "text": ldata["command_with_user"],
+            }
+        },
+    )
+    assert wh_two.status_code == 200
+    assert "liên kết thành công" in wh_two.json()["reply"].lower()
+
+    me2 = await client.get(
+        "/api/v1/auth/me", headers={"Cookie": f"datarin_session={ck2['datarin_session']}"}
+    )
+    assert me2.status_code == 200
+    assert me2.json()["user"]["telegram_linked"] is True
+    assert me2.json()["user"]["telegram_username"] == "two_arg_tg"
 
 
 @pytest.mark.asyncio

@@ -221,7 +221,7 @@ def _totp_at(secret_b32: str, counter: int, digits: int = 6) -> str:
     return str(code_int % (10**digits)).zfill(digits)
 
 
-def verify_totp(secret_b32: str, code: str, window: int = 1, step: int = 30) -> bool:
+def verify_totp(secret_b32: str, code: str, window: int = 2, step: int = 30) -> bool:
     cleaned = "".join(ch for ch in (code or "") if ch.isdigit())
     if len(cleaned) != 6:
         return False
